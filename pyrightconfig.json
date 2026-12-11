@@ -1,0 +1,5 @@
+{
+  "venvPath": "export",
+  "venv": ".venv",
+  "include": ["export", "tools"]
+}

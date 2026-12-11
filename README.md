@@ -1,0 +1,258 @@
+# pineapple_exploy
+
+Real-robot deployment of Pineapple V3 policies through
+[exploy](https://github.com/rai-opensource/exploy).
+
+The policy trained in `pineapple_rl_mjlab` is exported as **one ONNX graph** that
+contains the whole mjlab control step: observation terms and their history,
+normalization, the actor, and action processing. Its metadata carries the joint
+order, PD gains, control rate, command ranges and default pose. On the robot,
+exploy's C++ runtime feeds the graph raw state and applies its joint targets. No
+observation is rebuilt by hand, so there are no hand-copied scales or rounded
+default angles to drift out of sync.
+
+```
+pineapple_rl_mjlab checkpoint
+   │  export/export_policy.py  (workstation, GPU)
+   ▼
+models/<name>/policy.onnx  +  golden.json  +  export_report.json
+   │  tools/sync_to_pi.sh, tools/pi_build.sh
+   ▼
+controller/  pineapple_exploy_controller  (Raspberry Pi 5)
+   │  unitree_sdk2 DDS: rt/lowstate in, rt/lowcmd out (domain 1)
+   ▼
+pineapple_hardware_interface  (or pineapple_mujoco for sim)
+```
+
+## Layout
+
+| Path | What |
+|---|---|
+| `export/` | Exporter (Python, workstation): exploy export, `evaluate` against mjlab, headless sim2sim check, golden data |
+| `models/<name>/` | Exported policies; `golden.json` is the per-step reference the C++ replay test must reproduce |
+| `controller/` | C++ runtime: exploy `OnnxRLController`, DDS link, modes, safety, teleop |
+| `controller/config/pineapple_v3.yaml` | Motor map, IMU mounting, sit/stand/damp, teleop, safety limits |
+| `tools/` | Pi setup, sync, build; remote sim launcher |
+
+## 1. Export (workstation)
+
+```sh
+export/setup_env.sh   # once: export/.venv from pineapple_rl_mjlab's uv.lock + exploy
+export/.venv/bin/python export/export_policy.py \
+  --task Mjlab-Velocity-Flat-Pineapple-V3-1 \
+  --checkpoint /home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_flat/2026-10-22_11-44-50/model_4999.pt \
+  --name pineapple_v3_flat
+```
+
+The command fails unless both of these pass:
+- exploy `evaluate`: the ONNX and the mjlab environment agree step by step.
+- Headless sim2sim in vanilla MuJoCo: the robot tracks 0.5 m/s without falling.
+
+The standup distillation (stands up from sitting, then walks) exports the same
+way; `--start-sit` makes the sim2sim check start sitting, with a zero twist for
+`--standup-time` seconds:
+
+```sh
+export/.venv/bin/python export/export_policy.py \
+  --task Mjlab-Velocity-Flat-Pineapple-V3-1-Standup-Distill \
+  --checkpoint /home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_standup_distill/2026-11-25_15-20-22_standup_slosh/model_1999.pt \
+  --name pineapple_v3_distill --start-sit
+```
+
+Its network is identical to the deployed `pineapple_rl_deploy/model/v3_distill/v3_distill.onnx`
+(0 difference on the same observations), and its inputs match the flat policy's,
+so the C++ runtime runs either one.
+
+The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/exporter.py`):
+- **Observation history:** a shift register exposed as graph memory.
+- **Height command:** `cmd.float.base_height`, the name the C++ runtime matches.
+- **Command ranges:** taken from the training config, not play mode. Play mode pins vx to 1.5.
+- **Deploy metadata:** `deploy.default_joint_pos` (exact stand pose), `deploy.action_terms`, `deploy.task` and `deploy.checkpoint`.
+- **Distillation runners:** the student is exported. The teacher, whose ONNX
+  files may no longer exist, is replaced by a stub, since export never runs it.
+
+## 2. Build and test on the Raspberry Pi 5
+
+The Pi runs Ubuntu 24.04 (aarch64). gcc 13, cmake, Eigen, fmt, yaml-cpp and
+unitree_sdk2 (`/opt/unitree_robotics`) are already installed. The only extra is
+onnxruntime, which goes into `~/opt/onnxruntime` without sudo. nlohmann_json and
+googletest are fetched by CMake. Nothing MuJoCo-related is installed on the Pi.
+
+```sh
+# Set up key login first (ssh-copy-id pineapple@10.100.4.194); never commit a password.
+tools/setup_pi.sh       # once: onnxruntime 1.32.0 aarch64
+tools/sync_to_pi.sh     # controller/, models/, tools/ -> ~/pineapple_exploy
+tools/pi_build.sh       # cmake + build + ctest (golden replay, modes, safety)
+ssh pineapple@10.100.4.194 '~/pineapple_exploy/controller/build/pineapple_exploy_controller --bench 500'
+```
+
+`replay_test` takes every recorded policy step from `golden.json`, pushes it
+through the robot's own `RobotState` and `Teleop` as rt/lowstate-shaped data,
+and compares the exploy targets with the Python reference. CTest runs it once
+for every `models/*/golden.json`.
+
+The replay feeds recorded states, but the graph's memory (last action, history)
+is its own. Some policies amplify a tiny numeric difference through that
+feedback: in Python, a 1e-6 perturbation makes the standup distillation drift by
+more than 10 while getting up. So each golden file stores `strict_steps`, the
+steps before a 1e-6 perturbation grows past 1e-4. Targets are compared strictly
+only up to there (flat: 231 of 501; distill: 82 of 701), and checked for sanity
+after.
+
+Verified results:
+- **Golden replay:** within the strict steps, the worst target gap is 2.1e-5
+  (flat) and 2.8e-4 (distill, in a wheel velocity target).
+- **Inference time:** `update()` p50 is 0.31 ms and p99 is 0.76 ms, against a
+  20 ms budget.
+
+## 3. Sim in the loop (sim on workstation, controller on Pi)
+
+```sh
+# workstation: robot hangs at 0.45 m until the policy's first wheel command
+~/anaconda3/envs/mujoco-learning/bin/python tools/run_sim_remote.py --interface wlp0s20f3 --hang 0.45
+# Pi: lower in STAND, policy at 0.5 m/s, then sit
+~/pineapple_exploy/controller/build/pineapple_exploy_controller --interface wlan0 \
+  --stale-ms 250 --no-terminal --command 0.5,0,0 --sequence stand:5,policy:15,sit:4 --log /tmp/run.csv
+```
+
+Verified result: after the policy takes over from the hang (pitched -21°), the
+robot is upright within about 2 s and tracks 0.5 m/s for the full 15 s at about
+-1.3° pitch. It then sits.
+
+`run_sim_remote.py` adapts pineapple_mujoco without editing it:
+- **Per-step motor PD.** pineapple_mujoco evaluates kp/kd only when a LowCmd
+  arrives and holds the torque in between, so Wi-Fi delays freeze the PD and the
+  policy diverges. The launcher applies the MIT law at every physics step, as
+  the Damiao firmware does. `--callback-pd` restores the original behaviour.
+- **`--hang H`** hangs base_link on a stiff band, released by the first nonzero
+  wheel velocity command (the first POLICY tick). It also clears the leftover
+  band force, which pineapple_mujoco never resets.
+
+Over Wi-Fi, rt/lowstate gaps exceed 50 ms, so pass `--stale-ms 250`. On the
+robot the daemon and the controller share the Pi, and the default 50 ms stands.
+If discovery fails, use `tools/cyclonedds_peers.xml` through `CYCLONEDDS_URI`
+on both machines.
+
+Known differences in pineapple_mujoco's V3 model from the trained one:
+- The hip joint ranges are mirrored left/right.
+- Armature and joint damping are much smaller.
+
+With per-step PD the policy still walks there.
+
+Standup distillation (no hang; the sim starts crouched):
+
+```sh
+~/anaconda3/envs/mujoco-learning/bin/python tools/run_sim_remote.py --interface wlp0s20f3
+~/pineapple_exploy/controller/build/pineapple_exploy_controller --interface wlan0 \
+  --policy ../models/pineapple_v3_distill/policy.onnx --stale-ms 250 --no-terminal \
+  --command 0,0,0 --sequence sit:3,policy:12,sit:3
+```
+
+Verified result: it stands up from sitting within about 4 s (a +33° transient)
+and holds the default pose at about 0° pitch. It then sits again.
+
+## 4. Real robot
+
+1. Fill `dev_sn` in `config_v3.yaml` with the output of `scan_canfd_sn`. If the
+   IMU is not aligned with `base_link`, set `imu_to_base_rpy` in
+   `controller/config/pineapple_v3.yaml`.
+2. Hang the robot. Start the hardware interface:
+   `sudo ./pineapple_hardware_interface ../config/config_v3.yaml`.
+3. Start the controller: `pineapple_exploy_controller --interface eth0 --log run.csv`.
+   It starts in **PASSIVE** (no torque). Check the status line: `up_z` ≈ 1 and a
+   state age of a few ms.
+4. Use the gamepad:
+   - **X** sits.
+   - **Y** stands (blends to the exported default pose).
+   - **A+RT** runs the policy.
+   - **LB+RB+B** is the e-stop (damping).
+
+   Terminal keys: `1` damp, `2` sit, `3` stand, `4` policy, `w/s` vx, `a/d` yaw,
+   `r/f` height, space zero, `q` quit.
+5. **STAND does not balance.** A wheel-legged robot standing on its wheels tips
+   over in about 2 s. The flat policy was trained from the standing pose
+   (±0.2 rad), not from sitting. So hang the robot, STAND, lower it to the
+   ground, and press A+RT as the wheels touch down.
+6. Run the policy at zero command while hung, then on the ground. Then try small
+   vx, yaw and height commands.
+
+With the standup distillation (`--policy models/pineapple_v3_distill/policy.onnx`),
+no hang is needed. Sit the robot on the ground (**X**), then press **A+RT**:
+the policy stands it up. Keep the twist at zero and the height at 0.40 until it
+stands still. In training, the phase command zeroed the twist while getting up.
+Then drive.
+
+In POLICY, any of these forces DAMP:
+- rt/lowstate older than 50 ms;
+- base tilt above 1 rad;
+- a leg joint more than 0.15 rad past its limit;
+- a non-finite target;
+- a failed policy update.
+
+SIT and STAND never damp on its own. They are used while the robot hangs or is
+lowered, where a trip would drop the legs, so only the gamepad e-stop stops
+them. Each
+condition has an `*_enabled` switch under `safety:` in
+`controller/config/pineapple_v3.yaml`.
+
+Ctrl-C damps for 1 s before exiting. **The hardware interface has no command
+watchdog.** If the controller is killed hard (SIGKILL, crash), the motors hold
+the last command.
+
+## Latency (command to torque)
+
+`pineapple_exploy_latency_probe` measures how long a motor takes to act on a
+command through the same path the controller uses:
+
+rt/lowcmd over DDS → `pineapple_hardware_interface` → CAN → motor → feedback →
+rt/lowstate (500 Hz) over DDS.
+
+Each joint in turn gets a small MIT position step (0.1 rad, kp 20, kd 1) while
+every joint holds its start position. Times are taken from publishing the step
+to receiving rt/lowstate:
+
+| Column | Meaning |
+|---|---|
+| `reply` | first rt/lowstate after the step (feedback rate quantization) |
+| `torque` | `tau_est` starts changing toward the step: **command → torque latency** |
+| `move` | the joint starts moving |
+| `t50` / `t90` | 50% / 90% of the step |
+
+```sh
+# Pi, robot hung, hardware interface running
+~/pineapple_exploy/controller/build/pineapple_exploy_latency_probe --interface eth0 --csv ~/latency.csv
+#   --joint thigh_l_joint   one joint (repeatable); --trials N; --step / --kp / --kd
+```
+
+The probe aborts and damps all motors if any of these happens:
+- the tested joint leaves its hold position by more than 3 steps;
+- a motor reports a fault;
+- rt/lowstate stops for more than 50 ms (`--stale-ms`).
+
+To split the latency into its parts, stop the hardware interface and run its
+`motor_step_probe`, which times the CAN + motor part alone with the same step,
+gains and thresholds:
+
+```sh
+cd ~/pineapple_hardware_interface/build && sudo ./motor_step_probe ../config/config_v3.yaml
+```
+
+`latency_probe torque` minus `motor_step_probe torque` is the cost of DDS, the
+daemon and its 500 Hz publishing. Compare the total with training: the V3
+policies randomized actuator delay over 0–15 ms (0–3 physics steps of 5 ms),
+on top of the 20 ms control period. The probe warns when the worst case
+exceeds that.
+
+## Controller modes
+
+| Mode | Legs | Wheels |
+|---|---|---|
+| PASSIVE | kp = kd = 0 | kp = kd = 0 |
+| DAMP | kd = `damp_kd` | kd = `damp_kd` |
+| SIT | blend to `sit_angles`, `stand_kp/kd` | free |
+| STAND | blend to `deploy.default_joint_pos`, `stand_kp/kd` | kd = `wheel_hold_kd` |
+| POLICY | exploy targets with the training gains (kp 40/25/25, kd 1/0.5/0.5) | velocity target, kd 0.3 |
+
+Entering POLICY resets the graph memory (observation history and last action)
+as an episode reset does. Inference runs every 20 ms. rt/lowcmd is republished
+at 500 Hz.

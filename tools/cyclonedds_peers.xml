@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Unicast discovery for the workstation sim <-> Pi controller test, for networks
+  that drop multicast (common on Wi-Fi). Use the same file on both machines:
+
+    export CYCLONEDDS_URI=file:///path/to/tools/cyclonedds_peers.xml
+
+  Set NetworkInterface to the local interface on each machine (wlp0s20f3 on the
+  workstation, wlan0 on the Pi), or remove it to let CycloneDDS choose.
+-->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <General>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <Peers>
+        <Peer Address="10.100.4.26"/>   <!-- workstation -->
+        <Peer Address="10.100.4.194"/>  <!-- Raspberry Pi -->
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pineapple-exploy-export"
+version = "0.1.0"
+description = "Export Pineapple policies from pineapple_rl_mjlab with exploy."
+requires-python = ">=3.10"
+# Installed by setup_env.sh from pineapple_rl_mjlab's lock, not resolved here.
+dependencies = []
+
+[tool.setuptools]
+packages = ["pineapple_exploy_export"]
+

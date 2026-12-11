@@ -1,0 +1,29 @@
+{
+  "exported": "2026-12-11T10:20:06",
+  "task": "Mjlab-Velocity-Flat-Pineapple-V3-1-Standup-Distill",
+  "checkpoint": "/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_standup_distill/2026-11-25_15-20-22_standup_slosh/model_1999.pt",
+  "pineapple_rl_mjlab_rev": "d59134e-dirty",
+  "pineapple_exploy_rev": "unknown",
+  "exploy_evaluate": {
+    "passed": true,
+    "episodes": 2,
+    "max_episode_steps": 500
+  },
+  "sim2sim": {
+    "twist": [
+      0.5,
+      0.0,
+      0.0
+    ],
+    "height": 0.4,
+    "start": "sit",
+    "mean_vx": 0.4401153958466814,
+    "mean_vy": -0.00033845197865442034,
+    "mean_yaw_rate": -0.00362884314487537,
+    "min_up_z": 0.9985977665478027,
+    "fell": false,
+    "base_z_start": 0.06322701958933163,
+    "base_z_after_standup": 0.4073269018152119
+  },
+  "golden_steps": 701
+}

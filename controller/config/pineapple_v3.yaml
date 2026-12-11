@@ -1,0 +1,98 @@
+# pineapple_exploy controller config for Pineapple V3 on the real robot.
+#
+# Joint order, default pose, PD gains, control rate and command ranges come
+# from the exploy ONNX. This file only holds what the graph cannot know: the DDS
+# link, the motor layout, the non-policy modes, teleop and safety.
+
+policy_path: "models/pineapple_v3_flat/policy.onnx"  # Relative to the repo root.
+
+dds:
+  domain_id: 1
+  interface: "eth0"  # "lo" with the local MuJoCo bridge; wlan0 for remote sim.
+
+# Joint name (as in the ONNX) -> motor index in rt/lowcmd and rt/lowstate. The
+# hardware interface's config order: left hip, thigh, calf, wheel, then right.
+motors:
+  hip_l_joint: 0
+  thigh_l_joint: 1
+  calf_l_joint: 2
+  wheel_l_joint: 3
+  hip_r_joint: 4
+  thigh_r_joint: 5
+  calf_r_joint: 6
+  wheel_r_joint: 7
+
+# Rotation from the IMU frame to base_link, as roll, pitch, yaw in rad. The
+# policy reads the base orientation and angular velocity; mjlab_deploy.py also
+# assumes the IMU is aligned with the base.
+imu_to_base_rpy: [0.0, 0.0, 0.0]
+
+loop_rate_hz: 500  # rt/lowstate rate; rt/lowcmd is republished every tick.
+
+modes:
+  # Legs blend from the current pose with phase = tanh(t / blend_time_constant).
+  blend_time_constant: 2.5
+  stand_kp: 40.0
+  stand_kd: 1.0
+  # Leg sit pose in ONNX joint order (wheels ignored), from v3_distill.yaml.
+  sit_angles:
+    hip_l_joint: -0.1
+    thigh_l_joint: 1.59
+    calf_l_joint: -3.14
+    hip_r_joint: 0.1
+    thigh_r_joint: 1.59
+    calf_r_joint: -3.14
+  damp_kd: 1.0      # Damping on every joint in DAMP (e-stop).
+  wheel_hold_kd: 0.3  # Wheel damping while standing; wheels are free when sitting.
+
+teleop:
+  # Command ranges the operator can reach; the policy's training ranges in the
+  # ONNX metadata clamp them further.
+  lin_vel_x_range: [-0.5, 1.5]
+  lin_vel_y_range: [0.0, 0.0]
+  ang_vel_z_range: [-2.0, 2.0]
+  height_init: 0.40
+  height_range: [0.30, 0.45]
+  height_step: 0.005     # Per 20 ms while the D-pad is held.
+  key_lin_step: 0.1      # Terminal keys.
+  key_ang_step: 0.25
+  key_height_step: 0.01
+  gamepad:
+    device: "/dev/input/js0"
+    deadzone: 0.1
+    # Linux joystick API indices (xpad / Xbox layout).
+    axis_lin_x: 1       # Left stick Y, inverted.
+    axis_lin_y: 0       # Left stick X, inverted.
+    axis_yaw: 3         # Right stick X, inverted.
+    axis_trigger: 5     # RT; > 0.5 when pressed.
+    axis_hat_y: 7       # D-pad Y; negative is up.
+    button_a: 0         # Zero the twist; with RT: start the policy.
+    button_b: 1
+    button_x: 2         # Sit.
+    button_y: 3         # Stand.
+    button_lb: 4        # LB + RB + B: e-stop.
+    button_rb: 5
+
+# Automatic DAMP conditions, checked only in POLICY. SIT and STAND are exempt:
+# they are used while the robot hangs or is lowered, where a trip would drop
+# the legs. The gamepad e-stop (LB+RB+B) and the damping on Ctrl-C are always
+# active.
+safety:
+  tilt_enabled: true
+  stale_state_enabled: true
+  joint_limit_enabled: true
+  fault_enabled: true      # NaN targets, failed policy updates.
+  stale_state_ms: 50       # No rt/lowstate for this long -> DAMP.
+  max_tilt_rad: 1.0        # Base tilt from vertical -> DAMP (POLICY).
+  joint_limit_margin: 0.15 # Beyond these limits in POLICY -> DAMP.
+  joint_limits:            # Joint frame, from config_v3.yaml pos_limit.
+    hip_l_joint: [-1.0472, 0.6108]
+    thigh_l_joint: [0.0, 1.7453]
+    calf_l_joint: [-3.229, 0.0]
+    hip_r_joint: [-0.6108, 1.0472]
+    thigh_r_joint: [0.0, 1.7453]
+    calf_r_joint: [-3.229, 0.0]
+
+realtime:
+  cpu: 3           # Pin the control thread; -1 leaves affinity alone.
+  fifo_priority: 0 # > 0 selects SCHED_FIFO (needs CAP_SYS_NICE / root).

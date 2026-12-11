@@ -1,0 +1,26 @@
+{
+  "exported": "2026-12-11T09:25:25",
+  "task": "Mjlab-Velocity-Flat-Pineapple-V3-1",
+  "checkpoint": "/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_flat/2026-10-22_11-44-50/model_4999.pt",
+  "pineapple_rl_mjlab_rev": "d59134e-dirty",
+  "pineapple_exploy_rev": "unknown",
+  "exploy_evaluate": {
+    "passed": true,
+    "episodes": 2,
+    "max_episode_steps": 500
+  },
+  "sim2sim": {
+    "twist": [
+      0.5,
+      0.0,
+      0.0
+    ],
+    "height": 0.4,
+    "mean_vx": 0.48704264902468014,
+    "mean_vy": -0.0006870952844180899,
+    "mean_yaw_rate": -0.014988499224147299,
+    "min_up_z": 0.9996930740168468,
+    "fell": false
+  },
+  "golden_steps": 501
+}
