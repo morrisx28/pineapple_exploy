@@ -29,8 +29,8 @@ std::optional<std::string> Safety::check(Mode mode, const RobotSnapshot& snapsho
                                          const Eigen::Quaterniond& base_quat,
                                          uint64_t now_us,
                                          const std::vector<JointCommand>& commands) const {
-  // Only POLICY trips. SIT and STAND are operator-driven pose blends, used
-  // while the robot hangs or is lowered; there the operator's e-stop rules.
+  // Only POLICY trips. STAND is an operator-driven pose blend, used while the
+  // robot hangs or is lowered; there the operator's e-stop rules.
   if (mode != Mode::kPolicy) return std::nullopt;
 
   std::ostringstream why;

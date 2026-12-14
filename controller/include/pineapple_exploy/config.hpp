@@ -15,35 +15,30 @@ struct GamepadConfig {
   int axis_lin_y{0};
   int axis_yaw{3};
   int axis_trigger{5};
-  int axis_hat_y{7};
   int button_a{0};
   int button_b{1};
-  int button_x{2};
   int button_y{3};
   int button_lb{4};
   int button_rb{5};
 };
 
 struct TeleopConfig {
-  std::array<double, 2> lin_vel_x_range{-0.5, 1.5};
-  std::array<double, 2> lin_vel_y_range{0.0, 0.0};
-  std::array<double, 2> ang_vel_z_range{-2.0, 2.0};
-  double height_init{0.4};
-  std::array<double, 2> height_range{0.3, 0.45};
-  double height_step{0.005};
+  std::array<double, 2> lin_vel_x_range{-0.5, 1.0};
+  std::array<double, 2> lin_vel_y_range{-0.5, 0.5};
+  std::array<double, 2> ang_vel_z_range{-1.5, 1.5};
   double key_lin_step{0.1};
   double key_ang_step{0.25};
-  double key_height_step{0.01};
   GamepadConfig gamepad;
 };
 
 struct ModesConfig {
   double blend_time_constant{2.5};
-  double stand_kp{40.0};
-  double stand_kd{1.0};
-  std::map<std::string, double> sit_angles;
+  /// STAND holds each joint with the policy's training gains times this.
+  double stand_gain_scale{1.0};
+  /// Per-joint STAND gain overrides, by ONNX joint name.
+  std::map<std::string, double> stand_kp;
+  std::map<std::string, double> stand_kd;
   double damp_kd{1.0};
-  double wheel_hold_kd{0.3};
 };
 
 /// Automatic DAMP conditions, checked only in POLICY. The gamepad e-stop and the

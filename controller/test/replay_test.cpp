@@ -1,8 +1,8 @@
 // Golden replay: the C++ runtime must reproduce the Python reference.
 //
 // export_policy.py records every policy step of a headless sim2sim run: the raw
-// inputs (joint positions and velocities, base quaternion and angular velocity,
-// commands) and the joint targets. Here those inputs go through the same
+// inputs (joint positions and velocities, base quaternion, IMU or base angular
+// velocity, the twist command) and the joint targets. Here those inputs go through the same
 // RobotState and Teleop the robot uses, as rt/lowstate-shaped snapshots, and
 // the exploy controller's targets must match.
 
@@ -36,8 +36,19 @@ std::string modelDir() {
 const std::string kModelDir = modelDir();
 
 pe::Config testConfig() {
-  return pe::loadConfig(std::string(PINEAPPLE_EXPLOY_ROOT) + "/controller/config/pineapple_v3.yaml",
+  return pe::loadConfig(std::string(PINEAPPLE_EXPLOY_ROOT) + "/controller/config/rpo.yaml",
                         PINEAPPLE_EXPLOY_ROOT);
+}
+
+/// The recorded angular velocity: the policy's IMU input
+/// (`sensor.imu.<name>.ang_vel_b_rt_w_in_b`) or the base's. Both are the base
+/// angular velocity, which the robot reads from its IMU.
+std::vector<double> recordedGyro(const nlohmann::json& inputs) {
+  for (const auto& [name, value] : inputs.items()) {
+    if (name.ends_with(".ang_vel_b_rt_w_in_b")) return value.get<std::vector<double>>();
+  }
+  ADD_FAILURE() << "golden step has no angular velocity input";
+  return {0.0, 0.0, 0.0};
 }
 
 nlohmann::json loadGolden() {
@@ -72,9 +83,8 @@ TEST(Replay, MatchesPythonReference) {
     const auto pos = in.at("obj.robot.joints.pos").get<std::vector<double>>();
     const auto vel = in.at("obj.robot.joints.vel").get<std::vector<double>>();
     const auto quat = in.at("obj.robot.base_link.w_Q_b").get<std::vector<double>>();
-    const auto gyro = in.at("obj.robot.base_link.ang_vel_b_rt_w_in_b").get<std::vector<double>>();
+    const auto gyro = recordedGyro(in);
     const auto twist = in.at("cmd.se2_velocity.twist").get<std::vector<double>>();
-    const auto height = in.at("cmd.float.base_height").get<std::vector<double>>();
 
     // Fill motor slots exactly as rt/lowstate would.
     pe::RobotSnapshot snap;
@@ -88,7 +98,7 @@ TEST(Replay, MatchesPythonReference) {
     snap.imu_gyro = Eigen::Vector3d(gyro[0], gyro[1], gyro[2]);
     snap.valid = true;
     state.setSnapshot(snap);
-    teleop.setCommand(Eigen::Vector3d(twist[0], twist[1], twist[2]), height[0]);
+    teleop.setCommand(Eigen::Vector3d(twist[0], twist[1], twist[2]));
 
     state.clearTargets();
     ASSERT_TRUE(controller.update(step_index * period_us + 1));
@@ -125,27 +135,46 @@ TEST(Replay, MatchesPythonReference) {
 }
 
 TEST(Replay, StandPoseComesFromTheExport) {
-  const auto cfg = testConfig();
+  auto cfg = testConfig();
   const auto meta = pe::readDeployMetadata(kModelDir + "/policy.onnx");
   pe::RobotState state(cfg);
-  pe::ModeMachine modes(cfg.modes, state.jointNames(), state.motorIndices(),
-                        meta.default_joint_pos);
+  ASSERT_EQ(meta.default_joint_pos.size(), state.jointNames().size())
+      << "the config's motor map and the policy disagree on the joints";
+  pe::ModeMachine modes(cfg.modes, state.jointNames(), state.motorIndices(), meta);
   pe::RobotSnapshot snap;
   snap.valid = true;  // All joints at 0.
   modes.enter(pe::Mode::kStand, snap, 0);
   std::vector<pe::JointCommand> start, settled;
   modes.commands(0, start);
   modes.commands(60'000'000, settled);
-  for (const auto& [name, value] : meta.default_joint_pos) {
+  for (size_t j = 0; j < meta.default_joint_pos.size(); ++j) {
+    const auto& [name, value] = meta.default_joint_pos[j];
     const auto i = *state.jointIndex(name);
     EXPECT_DOUBLE_EQ(start[i].q, 0.0) << name;  // Blends from the current pose.
-    if (modes.isLeg(i)) {
-      EXPECT_NEAR(settled[i].q, value, 1e-9) << name;
-      EXPECT_DOUBLE_EQ(settled[i].kp, cfg.modes.stand_kp);
-    } else {
-      EXPECT_DOUBLE_EQ(settled[i].kp, 0.0) << name;  // Wheels are never position held.
-    }
+    EXPECT_NEAR(settled[i].q, value, 1e-9) << name;
+    // Held with the gains the policy trained with.
+    EXPECT_EQ(meta.training_kp[j].first, name);
+    EXPECT_DOUBLE_EQ(settled[i].kp, cfg.modes.stand_gain_scale * meta.training_kp[j].second);
+    EXPECT_DOUBLE_EQ(settled[i].kd, cfg.modes.stand_gain_scale * meta.training_kd[j].second);
+    EXPECT_GT(settled[i].kp, 0.0) << name;
   }
+
+  // A per-joint override wins over the scaled training gain.
+  cfg.modes.stand_gain_scale = 0.5;
+  cfg.modes.stand_kp["torso_joint"] = 12.0;
+  pe::ModeMachine scaled(cfg.modes, state.jointNames(), state.motorIndices(), meta);
+  const auto torso = *state.jointIndex("torso_joint");
+  const auto knee = *state.jointIndex("left_knee_joint");
+  EXPECT_DOUBLE_EQ(scaled.standKp()[torso], 12.0);
+  EXPECT_DOUBLE_EQ(scaled.standKp()[knee], 0.5 * modes.standKp()[knee]);
+}
+
+TEST(Replay, UntrainedExportIsFlagged) {
+  const auto meta = pe::readDeployMetadata(kModelDir + "/policy.onnx");
+  std::ifstream file(kModelDir + "/export_report.json");
+  ASSERT_TRUE(file.good());
+  const auto report = nlohmann::json::parse(file);
+  EXPECT_EQ(meta.trained(), report.value("trained", true));
 }
 
 TEST(Replay, SafetyTripsOnStaleStateAndTilt) {
@@ -171,9 +200,8 @@ TEST(Replay, SafetyTripsOnStaleStateAndTilt) {
   EXPECT_FALSE(safety.check(pe::Mode::kDamp, snap, tilted, 9'000'000, commands));
   commands[0].q = std::nan("");
   EXPECT_TRUE(safety.check(pe::Mode::kPolicy, snap, upright, 1'010'000, commands));
-  // SIT and STAND never trip: not on NaN, stale state or tilt.
+  // STAND never trips: not on NaN, stale state or tilt.
   EXPECT_FALSE(safety.check(pe::Mode::kStand, snap, tilted, 9'000'000, commands));
-  EXPECT_FALSE(safety.check(pe::Mode::kSit, snap, tilted, 9'000'000, commands));
 }
 
 TEST(Replay, DisabledSafetyConditionsDoNotTrip) {
@@ -189,7 +217,7 @@ TEST(Replay, DisabledSafetyConditionsDoNotTrip) {
   pe::RobotSnapshot snap;
   snap.valid = true;
   snap.stamp_us = 1'000'000;
-  snap.q[state.motorIndices()[*state.jointIndex("thigh_l_joint")]] = 3.0;  // Past its limit.
+  snap.q[state.motorIndices()[*state.jointIndex("left_knee_joint")]] = 3.0;  // Past its limit.
   const auto upright = Eigen::Quaterniond::Identity();
   EXPECT_FALSE(safety.check(pe::Mode::kPolicy, snap, upright, 9'000'000, commands));
   EXPECT_TRUE(safety.stateFresh(snap, 9'000'000));

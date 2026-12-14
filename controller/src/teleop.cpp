@@ -36,7 +36,7 @@ double deadzone(double value, double zone) { return std::abs(value) < zone ? 0.0
 }  // namespace
 
 Teleop::Teleop(const TeleopConfig& config, bool use_terminal)
-    : config_(config), use_terminal_(use_terminal), height_(config.height_init) {}
+    : config_(config), use_terminal_(use_terminal) {}
 
 Teleop::~Teleop() { stop(); }
 
@@ -47,9 +47,8 @@ void Teleop::start() {
     terminal_thread_ = std::thread([this] { terminalLoop(); });
   }
   std::cout << "Teleop: gamepad " << config_.gamepad.device
-            << " (Y stand, X sit, A+RT policy, LB+RB+B e-stop); terminal w/s vx, "
-               "a/d yaw, r/f height, space zero, 1 damp, 2 sit, 3 stand, 4 policy, "
-               "q quit\n";
+            << " (Y stand, A+RT policy, LB+RB+B e-stop); terminal w/s vx, z/c vy, "
+               "a/d yaw, space zero, 1 damp, 3 stand, 4 policy, q quit\n";
 }
 
 void Teleop::stop() {
@@ -88,17 +87,9 @@ Eigen::Vector3d Teleop::twist() const {
   return out;
 }
 
-double Teleop::height() const {
-  std::lock_guard lock(mutex_);
-  double out = clampRange(height_, config_.height_range);
-  if (train_height_) out = clampRange(out, *train_height_);
-  return out;
-}
-
-void Teleop::setCommand(const Eigen::Vector3d& twist, double height) {
+void Teleop::setCommand(const Eigen::Vector3d& twist) {
   std::lock_guard lock(mutex_);
   twist_ = twist;
-  height_ = height;
 }
 
 bool Teleop::initSe2Velocity(const exploy::control::Se2VelocityCommandInfo& info) {
@@ -120,23 +111,18 @@ std::optional<exploy::control::SE2Velocity> Teleop::se2Velocity(
 }
 
 bool Teleop::initFloatValue(const exploy::control::FloatValueCommandInfo& info) {
-  if (info.command_name != "base_height") {
-    std::cerr << "Teleop: no source for float command '" << info.command_name << "'\n";
-    return false;
-  }
-  std::lock_guard lock(mutex_);
-  train_height_ = info.range;
-  return true;
+  std::cerr << "Teleop: no source for float command '" << info.command_name
+            << "'; RPO policies take only the twist\n";
+  return false;
 }
 
 std::optional<float> Teleop::floatValue(
     const exploy::control::FloatValueCommandInfo& /*info*/) const {
-  return static_cast<float>(height());
+  return std::nullopt;
 }
 
 void Teleop::onKey(char key) {
   if (key == '1') return request(ModeRequest::kDamp);
-  if (key == '2') return request(ModeRequest::kSit);
   if (key == '3') return request(ModeRequest::kStand);
   if (key == '4') return request(ModeRequest::kPolicy);
   if (key == 'q') {
@@ -148,15 +134,15 @@ void Teleop::onKey(char key) {
   switch (key) {
     case 'w': twist_.x() = clampRange(twist_.x() + c.key_lin_step, c.lin_vel_x_range); break;
     case 's': twist_.x() = clampRange(twist_.x() - c.key_lin_step, c.lin_vel_x_range); break;
+    case 'z': twist_.y() = clampRange(twist_.y() + c.key_lin_step, c.lin_vel_y_range); break;
+    case 'c': twist_.y() = clampRange(twist_.y() - c.key_lin_step, c.lin_vel_y_range); break;
     case 'a': twist_.z() = clampRange(twist_.z() + c.key_ang_step, c.ang_vel_z_range); break;
     case 'd': twist_.z() = clampRange(twist_.z() - c.key_ang_step, c.ang_vel_z_range); break;
-    case 'r': height_ = clampRange(height_ + c.key_height_step, c.height_range); break;
-    case 'f': height_ = clampRange(height_ - c.key_height_step, c.height_range); break;
     case ' ': twist_.setZero(); break;
     default: return;
   }
-  std::cout << "\ncommand vx " << twist_.x() << " yaw " << twist_.z() << " height "
-            << height_ << "\n";
+  std::cout << "\ncommand vx " << twist_.x() << " vy " << twist_.y() << " yaw " << twist_.z()
+            << "\n";
 }
 
 void Teleop::terminalLoop() {
@@ -180,7 +166,7 @@ void Teleop::gamepadLoop() {
   int fd = -1;
   std::vector<double> axes(16, 0.0);
   std::vector<bool> buttons(32, false);
-  bool prev_stand = false, prev_sit = false, prev_policy = false, prev_estop = false;
+  bool prev_stand = false, prev_policy = false, prev_estop = false;
   auto next_tick = Clock::now();
   auto next_open = Clock::now();
 
@@ -218,7 +204,7 @@ void Teleop::gamepadLoop() {
         close(fd);
         fd = -1;
         gamepad_connected_ = false;
-        setCommand(Eigen::Vector3d::Zero(), height());
+        setCommand(Eigen::Vector3d::Zero());
         std::cout << "\nTeleop: gamepad disconnected; twist zeroed\n";
         continue;
       }
@@ -241,28 +227,19 @@ void Teleop::gamepadLoop() {
         scaleStick(-deadzone(axis(g.axis_lin_y), g.deadzone), config_.lin_vel_y_range),
         scaleStick(-deadzone(axis(g.axis_yaw), g.deadzone), config_.ang_vel_z_range));
     if (button(g.button_a)) twist.setZero();
-    {
-      std::lock_guard lock(mutex_);
-      twist_ = twist;
-      const double hat = axis(g.axis_hat_y);
-      if (hat < -0.5) height_ = clampRange(height_ + config_.height_step, config_.height_range);
-      if (hat > 0.5) height_ = clampRange(height_ - config_.height_step, config_.height_range);
-    }
+    setCommand(twist);
 
     const bool estop = button(g.button_lb) && button(g.button_rb) && button(g.button_b);
     const bool stand = button(g.button_y);
-    const bool sit = button(g.button_x);
     const bool policy = button(g.button_a) && axis(g.axis_trigger) > 0.5;
     if (estop && !prev_estop) {
       request(ModeRequest::kDamp);
     } else if (!estop) {
       if (stand && !prev_stand) request(ModeRequest::kStand);
-      if (sit && !prev_sit) request(ModeRequest::kSit);
       if (policy && !prev_policy) request(ModeRequest::kPolicy);
     }
     prev_estop = estop;
     prev_stand = stand;
-    prev_sit = sit;
     prev_policy = policy;
   }
   if (fd >= 0) close(fd);

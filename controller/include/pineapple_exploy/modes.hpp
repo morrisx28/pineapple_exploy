@@ -1,45 +1,51 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <vector>
 
 #include "pineapple_exploy/config.hpp"
+#include "pineapple_exploy/policy.hpp"
 #include "pineapple_exploy/types.hpp"
 
 namespace pineapple_exploy {
 
 /// PASSIVE: no torque (startup). DAMP: damping only (e-stop and safety trips).
-/// SIT / STAND: legs blend to the sit pose or the policy's default pose.
-/// POLICY: the exploy graph drives every joint.
-enum class Mode { kPassive, kDamp, kSit, kStand, kPolicy };
+/// STAND: every joint blends to the policy's default pose, held with the gains
+/// the policy trained with. POLICY: the exploy graph drives every joint.
+///
+/// A biped cannot balance in STAND: it is for the hung robot, and for lowering
+/// it onto its feet right before POLICY.
+enum class Mode { kPassive, kDamp, kStand, kPolicy };
 
 const char* modeName(Mode mode);
 
-/// Commands for every mode except POLICY, ported from pineapple_rl_deploy's
-/// mjlab_deploy.py. Joints with a sit angle are legs; the others are wheels.
+/// Commands for every mode except POLICY.
 class ModeMachine {
  public:
-  /// `joint_names` and `motors` in config order; `stand_pose` per joint name.
+  /// `joint_names` and `motors` in config order. Every joint needs a default
+  /// position and training gains in `meta`.
   ModeMachine(const ModesConfig& config, std::vector<std::string> joint_names,
-              std::vector<int> motors, const std::vector<std::pair<std::string, double>>& stand_pose);
+              std::vector<int> motors, const DeployMetadata& meta);
 
   Mode mode() const { return mode_; }
-  /// Switch mode; SIT and STAND blend from the pose in `snapshot`.
+  /// Switch mode; STAND blends from the pose in `snapshot`.
   void enter(Mode mode, const RobotSnapshot& snapshot, uint64_t now_us);
   /// Fixed-mode commands in config joint order. Not for POLICY.
   void commands(uint64_t now_us, std::vector<JointCommand>& out) const;
 
-  bool isLeg(size_t joint) const { return is_leg_[joint]; }
+  /// STAND's target and gains per joint, in config order.
+  const std::vector<double>& standPose() const { return stand_pose_; }
+  const std::vector<double>& standKp() const { return stand_kp_; }
+  const std::vector<double>& standKd() const { return stand_kd_; }
 
  private:
   ModesConfig config_;
   std::vector<std::string> names_;
   std::vector<int> motors_;
-  std::vector<bool> is_leg_;
-  std::vector<double> sit_pose_;
   std::vector<double> stand_pose_;
+  std::vector<double> stand_kp_;
+  std::vector<double> stand_kd_;
   std::vector<double> start_pose_;
   Mode mode_{Mode::kPassive};
   uint64_t entered_us_{0};

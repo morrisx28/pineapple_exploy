@@ -1,6 +1,6 @@
-// pineapple_exploy_controller: run an exploy-exported policy on Pineapple V3.
+// pineapple_exploy_controller: run an exploy-exported policy on the RPO biped.
 //
-// Talks to pineapple_hardware_interface (or pineapple_mujoco) over unitree_sdk2
+// Talks to pineapple_hardware_interface (or tools/run_sim_remote.py) over unitree_sdk2
 // DDS. A single fixed-rate loop reads rt/lowstate, applies the operator's mode
 // request, runs the exploy controller in POLICY (inference every 20 ms), checks
 // safety and republishes rt/lowcmd every tick.
@@ -53,9 +53,9 @@ struct Args {
   double duration_s{0.0};
   int bench_steps{0};
   bool terminal{true};
+  bool allow_untrained{false};
   std::string log_path;
   std::optional<Eigen::Vector3d> twist;
-  std::optional<double> height;
   /// Scripted mode sequence: (mode, seconds) pairs, then quit.
   std::vector<std::pair<pe::ModeRequest, double>> sequence;
 };
@@ -63,24 +63,24 @@ struct Args {
 void usage() {
   std::cout <<
       R"(Usage: pineapple_exploy_controller [options]
-  --config PATH        controller YAML (default: <root>/controller/config/pineapple_v3.yaml)
+  --config PATH        controller YAML (default: <root>/controller/config/rpo.yaml)
   --root PATH          pineapple_exploy checkout; relative policy paths resolve here
   --policy PATH        exploy ONNX (overrides the config)
   --interface NAME     DDS network interface (overrides the config): eth0, lo, wlan0
   --stale-ms MS        stale rt/lowstate limit (overrides the config; e.g. 200 over Wi-Fi)
   --duration S         quit after S seconds (default: run until 'q' or Ctrl-C)
   --command VX,VY,WZ   fixed twist instead of teleop sticks
-  --height H           fixed base height command
-  --sequence M:S,...   scripted modes, e.g. stand:4,policy:10,sit:4 (damp|sit|stand|policy)
+  --sequence M:S,...   scripted modes, e.g. stand:5,policy:10,damp:1 (damp|stand|policy)
   --log PATH           write a CSV row per control tick
   --no-terminal        do not read keys from the terminal
   --bench N            time N policy evaluations on a synthetic state; no DDS
+  --allow-untrained    run a policy exported without a checkpoint (random actor);
+                       for sim tests only, never on the robot
 )";
 }
 
 pe::ModeRequest parseMode(const std::string& name) {
   if (name == "damp") return pe::ModeRequest::kDamp;
-  if (name == "sit") return pe::ModeRequest::kSit;
   if (name == "stand") return pe::ModeRequest::kStand;
   if (name == "policy") return pe::ModeRequest::kPolicy;
   throw std::runtime_error("unknown mode '" + name + "'");
@@ -121,14 +121,14 @@ Args parseArgs(int argc, char** argv) {
       args.bench_steps = std::stoi(next());
     } else if (a == "--no-terminal") {
       args.terminal = false;
+    } else if (a == "--allow-untrained") {
+      args.allow_untrained = true;
     } else if (a == "--log") {
       args.log_path = next();
     } else if (a == "--command") {
       const auto v = parseDoubles(next());
       if (v.size() != 3) throw std::runtime_error("--command needs VX,VY,WZ");
       args.twist = Eigen::Vector3d(v[0], v[1], v[2]);
-    } else if (a == "--height") {
-      args.height = std::stod(next());
     } else if (a == "--sequence") {
       std::stringstream stream(next());
       std::string item;
@@ -142,7 +142,7 @@ Args parseArgs(int argc, char** argv) {
       throw std::runtime_error("unknown option " + a);
     }
   }
-  if (args.config.empty()) args.config = args.root + "/controller/config/pineapple_v3.yaml";
+  if (args.config.empty()) args.config = args.root + "/controller/config/rpo.yaml";
   return args;
 }
 
@@ -185,7 +185,7 @@ int bench(ex::OnnxRLController& controller, pe::RobotState& state, pe::Teleop& t
   }
   snap.valid = true;
   state.setSnapshot(snap);
-  teleop.setCommand(Eigen::Vector3d(0.5, 0.0, 0.0), 0.4);
+  teleop.setCommand(Eigen::Vector3d(0.5, 0.0, 0.0));
   controller.reset();
   const auto period_us = static_cast<uint64_t>(1e6 / meta.update_rate);
   std::vector<double> ms;
@@ -206,7 +206,7 @@ int bench(ex::OnnxRLController& controller, pe::RobotState& state, pe::Teleop& t
 }
 
 void writeLogHeader(std::ofstream& log, const pe::RobotState& state) {
-  log << "t_s,mode,vx,vy,wz,height,qw,qx,qy,qz,gx,gy,gz";
+  log << "t_s,mode,vx,vy,wz,qw,qx,qy,qz,gx,gy,gz";
   for (const auto& n : state.jointNames()) {
     log << ',' << n << "_q," << n << "_dq," << n << "_q_cmd," << n << "_dq_cmd," << n
         << "_kp," << n << "_kd," << n << "_tau_cmd";
@@ -221,8 +221,8 @@ void writeLogRow(std::ofstream& log, double t, pe::Mode mode, const pe::Teleop& 
   const auto q = state.baseQuat();
   const auto g = state.baseAngVel();
   log << t << ',' << pe::modeName(mode) << ',' << tw.x() << ',' << tw.y() << ',' << tw.z()
-      << ',' << teleop.height() << ',' << q.w() << ',' << q.x() << ',' << q.y() << ','
-      << q.z() << ',' << g.x() << ',' << g.y() << ',' << g.z();
+      << ',' << q.w() << ',' << q.x() << ',' << q.y() << ',' << q.z() << ',' << g.x() << ','
+      << g.y() << ',' << g.z();
   for (size_t j = 0; j < cmds.size(); ++j) {
     const int m = state.motorIndices()[j];
     const auto& c = cmds[j];
@@ -252,15 +252,17 @@ int run(const Args& args) {
   }
   const auto meta = pe::readDeployMetadata(cfg.policy_path);
   std::cout << "policy " << cfg.policy_path << "\n  task " << meta.task << ", "
-            << meta.update_rate << " Hz\n  checkpoint " << meta.checkpoint << "\n";
-  if (args.twist || args.height) {
-    teleop.setCommand(args.twist.value_or(Eigen::Vector3d::Zero()),
-                      args.height.value_or(cfg.teleop.height_init));
-  }
+            << meta.update_rate << " Hz\n  checkpoint "
+            << (meta.trained() ? meta.checkpoint : "NONE (untrained random actor)") << "\n";
+  if (args.twist) teleop.setCommand(*args.twist);
   if (args.bench_steps > 0) return bench(controller, state, teleop, meta, args.bench_steps);
+  if (!meta.trained() && !args.allow_untrained) {
+    std::cerr << "refusing to run an untrained policy (exported without a checkpoint); pass "
+                 "--allow-untrained for a sim test, never on the robot\n";
+    return 1;
+  }
 
-  pe::ModeMachine modes(cfg.modes, state.jointNames(), state.motorIndices(),
-                        meta.default_joint_pos);
+  pe::ModeMachine modes(cfg.modes, state.jointNames(), state.motorIndices(), meta);
   pe::Safety safety(cfg.safety, state.jointNames(), state.motorIndices());
   std::cout << "auto DAMP: tilt " << (cfg.safety.tilt_enabled ? "on" : "OFF")
             << ", stale state " << (cfg.safety.stale_state_enabled ? "on" : "OFF")
@@ -310,7 +312,6 @@ int run(const Args& args) {
 
   auto enterMode = [&](pe::ModeRequest request, const pe::RobotSnapshot& snap, uint64_t now) {
     const pe::Mode target = request == pe::ModeRequest::kDamp    ? pe::Mode::kDamp
-                            : request == pe::ModeRequest::kSit   ? pe::Mode::kSit
                             : request == pe::ModeRequest::kStand ? pe::Mode::kStand
                                                                  : pe::Mode::kPolicy;
     if (target != pe::Mode::kDamp && !safety.stateFresh(snap, now)) {
@@ -375,10 +376,10 @@ int run(const Args& args) {
       next_status_us = now + 500'000;
       const auto tw = teleop.twist();
       const double up_z = state.baseQuat().toRotationMatrix()(2, 2);
-      std::printf("\r[%7.2fs] %-7s vx %+.2f yaw %+.2f h %.3f | up_z %.3f | state age %4.1f ms | "
-                  "update max %.2f ms   ",
-                  (now - start_us) * 1e-6, pe::modeName(modes.mode()), tw.x(), tw.z(),
-                  teleop.height(), up_z, (now - snap.stamp_us) * 1e-3, max_update_ms);
+      std::printf("\r[%7.2fs] %-7s vx %+.2f vy %+.2f yaw %+.2f | up_z %.3f | state age %4.1f ms "
+                  "| update max %.2f ms   ",
+                  (now - start_us) * 1e-6, pe::modeName(modes.mode()), tw.x(), tw.y(), tw.z(),
+                  up_z, (now - snap.stamp_us) * 1e-3, max_update_ms);
       std::fflush(stdout);
       max_update_ms = 0.0;
     }

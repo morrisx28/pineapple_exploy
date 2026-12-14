@@ -46,7 +46,7 @@ constexpr size_t kBaselineFrames = 50;
 constexpr double kRoomFactor = 1.5;    // Need this many steps of room before a limit.
 constexpr double kAbortFactor = 3.0;   // Abort beyond this many steps from the hold.
 constexpr uint8_t kMotorFault = 8;     // Damiao error nibble >= 8.
-constexpr double kTrainDelayMaxMs = 15.0;  // V3 training: 0-3 physics steps of 5 ms.
+constexpr double kTrainDelayMaxMs = 10.0;  // RPO training: 0-2 physics steps of 5 ms.
 
 std::atomic<bool> g_stop{false};
 void onSignal(int /*signal*/) { g_stop = true; }
@@ -125,7 +125,7 @@ Options parseArgs(int argc, char** argv) {
   if (!(o.kd >= 0 && o.kd <= 5)) throw std::runtime_error("--kd must be in [0, 5]");
   if (o.trials < 1 || o.trials > 100) throw std::runtime_error("--trials must be 1-100");
   if (!(o.rate_hz >= 100 && o.rate_hz <= 1000)) throw std::runtime_error("--rate must be 100-1000");
-  if (o.config.empty()) o.config = o.root + "/controller/config/pineapple_v3.yaml";
+  if (o.config.empty()) o.config = o.root + "/controller/config/rpo.yaml";
   return o;
 }
 

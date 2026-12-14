@@ -2,7 +2,20 @@
 
 The exported graph contains observation computation, the actor, and action
 processing, and is validated step-by-step against the simulated environment.
-It is the input of the exploy C++ runtime in ``controller/``.
+It is what the exploy C++ runtime of pineapple_exploy (branch ``rpo``) runs on
+the robot, and what ``scripts/sim2sim/exploy_rl.py`` runs in vanilla MuJoCo.
+
+exploy is not a dependency of mjlab. pineapple_exploy's ``export/setup_env.sh``
+builds a separate environment from this repository's lock plus exploy:
+
+  MJLAB=$PWD /path/to/pineapple_exploy/export/setup_env.sh
+  /path/to/pineapple_exploy/export/.venv/bin/python \\
+    scripts/sim2real/exploy_export.py \\
+    --task Mjlab-Velocity-Flat-Roboparty-RPO-AMP \\
+    --checkpoint logs/rsl_rl/rpo_amp/<run>/model_<n>.pt --output-dir onnx
+
+pineapple_exploy's ``export/pineapple_exploy_export/exporter.py`` is a copy of
+this module; keep the two identical.
 
 exploy targets mjlab 1.2. Compared to its reference script, this one also
 supports:
@@ -20,26 +33,33 @@ supports:
   raycast, terrain-height and contact sensor instead has its data frozen into
   traceable tensors during export, one graph input per field (as
   ``sensor.<kind>.<name>.<field>``); fields no observation reads are pruned.
-  Every builtin sensor becomes an input, not only those named ``imu``.
+  Every builtin sensor becomes an input, not only those named ``imu``. RPO's
+  gyro ``robot/imu_ang_vel`` becomes
+  ``sensor.imu.robot_imu_ang_vel.ang_vel_b_rt_w_in_b``.
 * Commands other than ``UniformVelocityCommand``. One-dimensional ones become
   ``cmd.float.<name>``, which the exploy C++ runtime reads through
   ``CommandInterface::floatValue``; others stay ``cmd.<name>``.
-* Training command ranges. The play configuration pins the velocity command
-  (Pineapple: ``lin_vel_x`` = 1.5), so the ranges in the metadata come from the
-  training configuration instead.
+* Training command ranges. The play configuration may pin the velocity
+  command, so the ranges in the metadata come from the training configuration.
+* ``MLPModel`` subclasses whose ``forward`` stays ``MLPModel``'s, such as RPO's
+  ``TimeMajorMLPModel``: its time-major reorder is traced with the actor.
 * Distillation runners (``Distillation``): the student is exported, and the
   teacher, which export never runs, is replaced by a stub so its ONNX files
   need not exist.
 * ``deploy.*`` metadata for the runtime: exact default joint positions, the
-  joints each action term drives, task and checkpoint.
+  joints each action term drives, task and checkpoint. An export without a
+  checkpoint (a randomly initialized actor) records an empty checkpoint, which
+  the runtime refuses on the robot.
 * Action term state. Terms list the tensors they carry between steps in an
   ``export_memory`` attribute; each becomes a ``Memory`` component.
-
-See ``export_policy.py`` for the command line.
 """
+
+# exploy lives in a separate environment, not in mjlab's dependencies.
+# pyright: reportMissingImports=false
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import pathlib
@@ -59,6 +79,10 @@ from exploy.exporter.frameworks.mjlab import inputs, memory, outputs
 from exploy.exporter.frameworks.mjlab.actor import RslRlV5Actor, make_exportable_actor
 from exploy.exporter.frameworks.mjlab.entity_data import EntityDataSource
 from exploy.exporter.frameworks.mjlab.env import MjlabExportableEnvironment
+from rsl_rl.algorithms import PPO, Distillation
+from rsl_rl.models import MLPModel, RNNModel
+from torch import nn
+
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.envs.mdp.actions.actions import BaseAction
 from mjlab.managers.action_manager import ActionManager
@@ -75,9 +99,6 @@ from mjlab.sensor import (
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.tasks.velocity.mdp import UniformVelocityCommand
 from mjlab.utils.buffers import CircularBuffer
-from rsl_rl.algorithms import PPO, Distillation
-from rsl_rl.models import MLPModel, RNNModel
-from torch import nn
 
 
 def _sanitize(name: str) -> str:
@@ -557,3 +578,42 @@ def export(
     )
   env.close()
   return ok
+
+
+def main() -> None:
+  parser = argparse.ArgumentParser(
+    description="Export an mjlab velocity policy to ONNX with exploy."
+  )
+  parser.add_argument("--task", required=True)
+  parser.add_argument(
+    "--checkpoint",
+    type=pathlib.Path,
+    default=None,
+    help="rsl_rl checkpoint; a randomly initialized actor is exported if omitted.",
+  )
+  parser.add_argument("--output-dir", type=pathlib.Path, default=pathlib.Path("onnx"))
+  parser.add_argument("--filename", default="policy.onnx")
+  parser.add_argument("--num-episodes", type=int, default=2)
+  parser.add_argument("--max-episode-steps", type=int, default=200)
+  # exploy's defaults (1e-5) flag float32 rounding on large or near-zero targets.
+  parser.add_argument("--atol", type=float, default=1.0e-4)
+  parser.add_argument("--rtol", type=float, default=1.0e-4)
+  args = parser.parse_args()
+
+  ok = export(
+    task=args.task,
+    checkpoint=args.checkpoint,
+    output_dir=args.output_dir,
+    filename=args.filename,
+    num_episodes=args.num_episodes,
+    max_episode_steps=args.max_episode_steps,
+    atol=args.atol,
+    rtol=args.rtol,
+  )
+  if not ok:
+    raise SystemExit("ONNX validation failed: graph and environment disagree.")
+  print(f"Export validated: {args.output_dir / args.filename}")
+
+
+if __name__ == "__main__":
+  main()

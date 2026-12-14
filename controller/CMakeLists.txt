@@ -82,7 +82,7 @@ if(PINEAPPLE_EXPLOY_TESTS)
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   FetchContent_MakeAvailable(googletest)
 
-  set(PINEAPPLE_TEST_MODEL "pineapple_v3_flat" CACHE STRING "models/<name> to replay")
+  set(PINEAPPLE_TEST_MODEL "rpo_amp_untrained" CACHE STRING "models/<name> to replay")
   add_executable(replay_test test/replay_test.cpp)
   target_link_libraries(replay_test PRIVATE pineapple_exploy_core GTest::gtest_main)
   target_compile_definitions(replay_test PRIVATE
@@ -97,7 +97,7 @@ if(PINEAPPLE_EXPLOY_TESTS)
     get_filename_component(_model_dir "${_golden}" DIRECTORY)
     get_filename_component(_model "${_model_dir}" NAME)
     add_test(NAME replay_${_model}
-      COMMAND replay_test --gtest_filter=Replay.MatchesPythonReference:Replay.StandPoseComesFromTheExport)
+      COMMAND replay_test --gtest_filter=Replay.MatchesPythonReference:Replay.StandPoseComesFromTheExport:Replay.UntrainedExportIsFlagged)
     set_tests_properties(replay_${_model} PROPERTIES
       ENVIRONMENT "PINEAPPLE_TEST_MODEL_DIR=${_model_dir}")
   endforeach()

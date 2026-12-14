@@ -10,18 +10,18 @@
 
 namespace pineapple_exploy {
 
-enum class ModeRequest { kNone, kDamp, kSit, kStand, kPolicy };
+enum class ModeRequest { kNone, kDamp, kStand, kPolicy };
 
 /// Operator commands from a gamepad (Linux joystick API) and the terminal.
 ///
-/// Gamepad, as in pineapple_rl_deploy's headless_teleop_stepping.py: left stick
-/// vx (and vy), right stick yaw, D-pad height, A zeroes the twist, Y stand,
-/// X sit, A+RT policy, LB+RB+B e-stop. Terminal: w/s vx, a/d yaw, r/f height,
-/// space zero, 1 damp, 2 sit, 3 stand, 4 policy, q quit. While a gamepad is
-/// connected its sticks own the twist.
+/// Gamepad: left stick vx and vy, right stick yaw, A zeroes the twist, Y stand,
+/// A+RT policy, LB+RB+B e-stop. Terminal: w/s vx, z/c vy, a/d yaw, space zero,
+/// 1 damp, 3 stand, 4 policy, q quit. While a gamepad is connected its sticks
+/// own the twist.
 ///
-/// exploy reads the twist as `cmd.se2_velocity.<name>` and the height as
-/// `cmd.float.base_height`, clamped to the training ranges in the ONNX.
+/// exploy reads the twist as `cmd.se2_velocity.<name>`, clamped to the training
+/// ranges in the ONNX. RPO policies have no other command; a policy that asks
+/// for a float command (e.g. a base height) is refused at initialization.
 class Teleop : public exploy::control::CommandInterface {
  public:
   explicit Teleop(const TeleopConfig& config, bool use_terminal = true);
@@ -39,11 +39,10 @@ class Teleop : public exploy::control::CommandInterface {
 
   /// The command as the policy sees it (operator ranges, then training ranges).
   Eigen::Vector3d twist() const;
-  double height() const;
   bool gamepadConnected() const { return gamepad_connected_.load(); }
 
-  /// For tests and scripted runs: a fixed twist and height.
-  void setCommand(const Eigen::Vector3d& twist, double height);
+  /// For tests and scripted runs: a fixed twist.
+  void setCommand(const Eigen::Vector3d& twist);
 
   bool initSe2Velocity(const exploy::control::Se2VelocityCommandInfo& info) override;
   std::optional<exploy::control::SE2Velocity> se2Velocity(
@@ -62,11 +61,9 @@ class Teleop : public exploy::control::CommandInterface {
   bool use_terminal_;
   mutable std::mutex mutex_;
   Eigen::Vector3d twist_{Eigen::Vector3d::Zero()};
-  double height_;
   ModeRequest pending_{ModeRequest::kNone};
   bool estop_pending_{false};
   std::optional<exploy::control::SE2VelocityRanges> train_twist_;
-  std::optional<exploy::control::Range> train_height_;
 
   std::atomic<bool> running_{false};
   std::atomic<bool> quit_{false};

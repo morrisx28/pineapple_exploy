@@ -3,3 +3,8 @@ indent-width = 2
 
 [lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[lint.isort]
+# exporter.py is a byte-for-byte copy of rpo_rl_mjlab's exploy_export.py, where
+# mjlab is first-party; sort it the same way here.
+known-first-party = ["mjlab"]

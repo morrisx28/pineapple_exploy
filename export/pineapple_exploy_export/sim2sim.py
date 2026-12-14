@@ -2,11 +2,16 @@
 
 This is the Python reference for the C++ runtime in ``controller/``. It feeds
 the graph the same raw quantities the robot provides (joint positions and
-velocities, base orientation and angular velocity, commands), carries the
+velocities, base orientation, the IMU gyro, the twist command), carries the
 ``memory.*`` tensors between inferences, and applies the exported joint
 targets with the exported PD gains.
 
-``record_golden`` writes every policy step's inputs and joint targets to JSON;
+The scene and MuJoCo options are rpo_rl_mjlab's sim2sim harness: the scene
+``roboparty_rpo/xmls/sim2sim/scene.xml`` and the solver options and contact
+overrides of ``scripts/sim2sim/config/rpo_csl_amp.yaml``, loaded through the
+harness's own ``mjlab.robogauge.native.core`` so they cannot drift.
+
+``write_golden`` writes every policy step's inputs and joint targets to JSON;
 the C++ replay test feeds the inputs through the runtime and must reproduce
 the targets.
 """
@@ -25,11 +30,12 @@ import mujoco
 import numpy as np
 import onnxruntime as ort
 
-# Pineapple V3 sim2sim scene and solver options, as in pineapple_rl_mjlab's
-# scripts/sim2sim/config/pineapple_v3.yaml.
-MJLAB_ROOT = pathlib.Path("/home/csl/test/pineapple_rl_mjlab")
-V3_SCENE = MJLAB_ROOT / "src/mjlab/asset_zoo/robots/pineapple_v3/xmls/sim2sim/scene.xml"
-UPRIGHT_Z = float(np.cos(1.0))
+from mjlab.robogauge.native.core import REPO_ROOT, configure_model, load_config
+
+MJLAB_ROOT = REPO_ROOT
+SIM2SIM_CONFIG = MJLAB_ROOT / "scripts/sim2sim/config/rpo_csl_amp.yaml"
+# RPO training terminates once the base tilts past 60 degrees.
+UPRIGHT_Z = float(np.cos(np.radians(60.0)))
 
 _DTYPES = {
   "tensor(float)": np.float32,
@@ -101,20 +107,24 @@ class ExployPolicy:
     return tuple(out[f"{self.target_group}.{k}"] for k in ("pos", "vel", "effort"))
 
 
-def build_model(scene: pathlib.Path, sim_dt: float) -> mujoco.MjModel:
-  model = mujoco.MjModel.from_xml_path(str(scene))
+def build_model(sim_dt: float) -> mujoco.MjModel:
+  """rpo_rl_mjlab's sim2sim scene with its training solver and contact options."""
+  config = load_config(str(SIM2SIM_CONFIG))
+  model = mujoco.MjModel.from_xml_path(config.xml_path)
+  configure_model(model, config)
   model.opt.timestep = sim_dt
-  model.opt.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
-  model.opt.iterations = 10
-  model.opt.ls_iterations = 20
-  model.opt.ccd_iterations = 50
-  model.opt.impratio = 1.0
-  model.opt.cone = mujoco.mjtCone.mjCONE_PYRAMIDAL
   return model
 
 
 class RawInputs:
-  """The raw robot quantities a Pineapple V3 exploy graph reads."""
+  """The raw robot quantities an RPO exploy graph reads.
+
+  The C++ runtime provides the same ones: the base orientation and angular
+  velocity from the IMU, which sits at the base_link origin without rotation
+  (so ``sensor.imu.*.ang_vel_b_rt_w_in_b`` is the base angular velocity), the
+  joint state, the twist command and, for policies that have one, a base
+  height command.
+  """
 
   def __init__(self, model: mujoco.MjModel, policy: ExployPolicy):
     ids = [model.joint(n).id for n in policy.joint_names]
@@ -123,7 +133,7 @@ class RawInputs:
     base = policy.metadata["base_names"]["robot"]
     self.base = model.body(base).id
     self.model = model
-    self.names = {
+    known = {
       "cmd.se2_velocity.twist": "twist",
       "cmd.float.base_height": "height",
       f"obj.robot.{base}.w_Q_b": "quat",
@@ -131,12 +141,20 @@ class RawInputs:
       "obj.robot.joints.pos": "joint_pos",
       "obj.robot.joints.vel": "joint_vel",
     }
-    unknown = sorted(set(policy.state_inputs) - set(self.names))
+    self.names: dict[str, str] = {}
+    unknown = []
+    for name in policy.state_inputs:
+      if name in known:
+        self.names[name] = known[name]
+      elif name.startswith("sensor.imu.") and name.endswith(".ang_vel_b_rt_w_in_b"):
+        self.names[name] = "ang_vel"
+      else:
+        unknown.append(name)
     if unknown:
-      raise ValueError(f"inputs this Pineapple runtime does not provide: {unknown}")
+      raise ValueError(f"inputs this RPO runtime does not provide: {sorted(unknown)}")
 
   def __call__(
-    self, data: mujoco.MjData, twist: np.ndarray, height: float
+    self, data: mujoco.MjData, twist: np.ndarray, height: float = 0.0
   ) -> dict[str, np.ndarray]:
     vel = np.zeros(6)
     mujoco.mj_objectVelocity(
@@ -161,67 +179,44 @@ class Result:
   up_z: list[float] = field(default_factory=list)
   base_z: list[float] = field(default_factory=list)
   golden: list[dict] = field(default_factory=list)
-  standup_steps: int = 0  # Policy steps of zero command before tracking.
 
   def summary(self) -> dict[str, float | bool]:
     lin = np.array(self.lin_vel_b)
-    start = self.standup_steps
-    settled = slice(start + (len(lin) - start) // 5, None)
-    # Tilt only counts once the robot is up: sitting leans the base back.
-    min_up = float(min(self.up_z[start:]))
-    out: dict[str, float | bool] = {
+    settled = slice(len(lin) // 5, None)
+    min_up = float(min(self.up_z))
+    return {
       "mean_vx": float(lin[settled, 0].mean()),
       "mean_vy": float(lin[settled, 1].mean()),
       "mean_yaw_rate": float(np.mean(self.yaw_rate[settled])),
       "min_up_z": min_up,
+      "min_base_z": float(min(self.base_z)),
       "fell": min_up < UPRIGHT_Z,
     }
-    if start:
-      out["base_z_start"] = self.base_z[0]
-      out["base_z_after_standup"] = self.base_z[start - 1]
-    return out
 
 
 def run(
   policy_path: str | pathlib.Path,
   twist: tuple[float, float, float],
-  height: float,
   duration: float,
-  scene: pathlib.Path = V3_SCENE,
   record: bool = False,
-  start_joint_pos: dict[str, float] | None = None,
-  start_height: float | None = None,
-  standup_time: float = 0.0,
 ) -> Result:
   """Drive the scene with the exploy graph, as the C++ runtime does.
 
-  By default the robot starts in the scene's standing keyframe. With
-  `start_joint_pos` (and `start_height`) it starts there instead, e.g. sitting,
-  and gets a zero twist for the first `standup_time` seconds, as the standup
-  distillation's phase command gives while the robot gets up.
+  The robot starts in the scene's keyframe, the training default pose.
   """
   policy = ExployPolicy(policy_path)
-  model = build_model(scene, policy.sim_dt)
+  model = build_model(policy.sim_dt)
   data = mujoco.MjData(model)
   inputs = RawInputs(model, policy)
-  walk = np.asarray(twist, dtype=np.float32)
-  command = np.zeros(3, dtype=np.float32) if standup_time > 0 else walk.copy()
-  result = Result(
-    standup_steps=int(round(standup_time / (policy.sim_dt * policy.decimation)))
-  )
+  command = np.asarray(twist, dtype=np.float32)
+  result = Result()
 
   mujoco.mj_resetDataKeyframe(model, data, 0)
-  if start_joint_pos is not None:
-    for name, value in start_joint_pos.items():
-      data.qpos[model.joint(name).qposadr[0]] = value
-    data.qvel[:] = 0.0
-  if start_height is not None:
-    data.qpos[2] = start_height
   mujoco.mj_forward(model, data)
   policy.reset()
 
   def infer() -> tuple[np.ndarray, ...]:
-    state = inputs(data, command, height)
+    state = inputs(data, command)
     out = policy(state)
     targets = policy.targets(out)
     if record:
@@ -246,12 +241,11 @@ def run(
     pos, vel, effort = targets
     q = data.qpos[qpos_adr]
     qd = data.qvel[dof_adr]
+    # The scene's motor ctrlrange applies the training effort limits.
     data.ctrl[act] = policy.stiffness * (pos - q) + policy.damping * (vel - qd) + effort
     mujoco.mj_step(model, data)
     mujoco.mj_forward(model, data)
     if step % policy.decimation == 0:
-      if step * policy.sim_dt >= standup_time:
-        command[:] = walk
       targets = infer()
       vel6 = np.zeros(6)
       mujoco.mj_objectVelocity(
@@ -273,10 +267,9 @@ def divergence_horizon(
 
   A replay feeds the recorded robot state, but the graph's memory (last
   action, observation history) is its own output, so a tiny numeric difference
-  feeds back. Some policies (the standup distillation while getting up) amplify
-  it until the replay drifts far from the recording. Comparisons are only
-  meaningful before that; x86/ARM float differences (~1e-7) are smaller than
-  `eps`, so this horizon is conservative.
+  feeds back. Some policies amplify it until the replay drifts far from the
+  recording. Comparisons are only meaningful before that; x86/ARM float
+  differences (~1e-7) are smaller than `eps`, so this horizon is conservative.
   """
   policy = ExployPolicy(policy_path)
   for index, step in enumerate(steps):
@@ -291,7 +284,7 @@ def divergence_horizon(
 
 
 def write_golden(
-  path: pathlib.Path, policy_path: pathlib.Path, result: Result, twist, height
+  path: pathlib.Path, policy_path: pathlib.Path, result: Result, twist
 ) -> None:
   policy = ExployPolicy(policy_path)
   path.write_text(
@@ -302,7 +295,6 @@ def write_golden(
         "stiffness": policy.stiffness.tolist(),
         "damping": policy.damping.tolist(),
         "twist": list(twist),
-        "height": height,
         "steps": result.golden,
         # Steps the replay test compares strictly; see divergence_horizon.
         "strict_steps": divergence_horizon(policy_path, result.golden),

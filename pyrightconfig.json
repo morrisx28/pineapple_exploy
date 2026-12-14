@@ -1,5 +1,5 @@
 {
   "venvPath": "export",
-  "venv": ".venv",
+  "venv": ".venv-rpo",
   "include": ["export", "tools"]
 }

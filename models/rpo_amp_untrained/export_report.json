@@ -1,0 +1,28 @@
+{
+  "exported": "2026-12-14T09:24:05",
+  "task": "Mjlab-Velocity-Flat-Roboparty-RPO-AMP",
+  "checkpoint": "",
+  "trained": false,
+  "rpo_rl_mjlab_rev": "0ac73d9-dirty",
+  "pineapple_exploy_rev": "6df87ce-dirty",
+  "exploy_evaluate": {
+    "passed": true,
+    "episodes": 2,
+    "max_episode_steps": 500
+  },
+  "sim2sim": {
+    "twist": [
+      0.5,
+      0.0,
+      0.0
+    ],
+    "checked": false,
+    "mean_vx": 7.336791937005344e-08,
+    "mean_vy": 7.65300750688417e-06,
+    "mean_yaw_rate": -7.646198319991064e-06,
+    "min_up_z": -0.019377915803402947,
+    "min_base_z": 0.04338433186113524,
+    "fell": true
+  },
+  "golden_steps": 501
+}

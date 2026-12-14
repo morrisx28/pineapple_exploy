@@ -23,6 +23,12 @@ void readPair(const YAML::Node& node, const char* key, std::array<double, 2>& ou
   if (node && node[key]) out = pair(node[key], key);
 }
 
+void readMap(const YAML::Node& node, const char* key, std::map<std::string, double>& out) {
+  if (!node || !node[key]) return;
+  if (!node[key].IsMap()) throw std::runtime_error(std::string(key) + " needs joint: value");
+  for (const auto& item : node[key]) out[item.first.as<std::string>()] = item.second.as<double>();
+}
+
 }  // namespace
 
 Config loadConfig(const std::string& path, const std::string& root) {
@@ -49,27 +55,18 @@ Config loadConfig(const std::string& path, const std::string& root) {
 
   const auto modes = yaml["modes"];
   read(modes, "blend_time_constant", cfg.modes.blend_time_constant);
-  read(modes, "stand_kp", cfg.modes.stand_kp);
-  read(modes, "stand_kd", cfg.modes.stand_kd);
+  read(modes, "stand_gain_scale", cfg.modes.stand_gain_scale);
   read(modes, "damp_kd", cfg.modes.damp_kd);
-  read(modes, "wheel_hold_kd", cfg.modes.wheel_hold_kd);
-  if (modes && modes["sit_angles"]) {
-    for (const auto& item : modes["sit_angles"]) {
-      cfg.modes.sit_angles[item.first.as<std::string>()] = item.second.as<double>();
-    }
-  }
+  readMap(modes, "stand_kp", cfg.modes.stand_kp);
+  readMap(modes, "stand_kd", cfg.modes.stand_kd);
 
   const auto teleop = yaml["teleop"];
   auto& t = cfg.teleop;
   readPair(teleop, "lin_vel_x_range", t.lin_vel_x_range);
   readPair(teleop, "lin_vel_y_range", t.lin_vel_y_range);
   readPair(teleop, "ang_vel_z_range", t.ang_vel_z_range);
-  read(teleop, "height_init", t.height_init);
-  readPair(teleop, "height_range", t.height_range);
-  read(teleop, "height_step", t.height_step);
   read(teleop, "key_lin_step", t.key_lin_step);
   read(teleop, "key_ang_step", t.key_ang_step);
-  read(teleop, "key_height_step", t.key_height_step);
   if (teleop && teleop["gamepad"]) {
     const auto pad = teleop["gamepad"];
     auto& g = t.gamepad;
@@ -79,10 +76,8 @@ Config loadConfig(const std::string& path, const std::string& root) {
     read(pad, "axis_lin_y", g.axis_lin_y);
     read(pad, "axis_yaw", g.axis_yaw);
     read(pad, "axis_trigger", g.axis_trigger);
-    read(pad, "axis_hat_y", g.axis_hat_y);
     read(pad, "button_a", g.button_a);
     read(pad, "button_b", g.button_b);
-    read(pad, "button_x", g.button_x);
     read(pad, "button_y", g.button_y);
     read(pad, "button_lb", g.button_lb);
     read(pad, "button_rb", g.button_rb);

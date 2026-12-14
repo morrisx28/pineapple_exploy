@@ -71,6 +71,17 @@ std::optional<exploy::control::AngularVelocity> RobotState::baseAngVelB(
   return baseAngVel();
 }
 
+bool RobotState::initImuAngularVelocityImu(
+    const exploy::control::ImuAngularVelocityImuInfo& /*info*/) {
+  return true;  // The robot has one IMU; any name the policy uses is that one.
+}
+
+std::optional<exploy::control::AngularVelocity> RobotState::imuAngularVelocityImu(
+    const exploy::control::ImuAngularVelocityImuInfo& /*info*/) const {
+  if (!snapshot_.valid) return std::nullopt;
+  return baseAngVel();
+}
+
 bool RobotState::initJointPosition(const exploy::control::JointPositionInfo& info) {
   if (!knownArticulation(info.articulation_name)) return false;
   if (jointIndex(info.joint_name)) return true;

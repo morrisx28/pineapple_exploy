@@ -1,0 +1,103 @@
+# pineapple_exploy controller config for the Roboparty RPO biped (rpo_csl, 13 DoF).
+#
+# Joint order, default pose, PD gains, control rate and command ranges come
+# from the exploy ONNX. This file only holds what the graph cannot know: the DDS
+# link, the motor layout, the non-policy modes, teleop and safety.
+
+# Relative to the repo root. The untrained test model is refused on the robot
+# unless the controller is started with --allow-untrained; deploy a trained
+# export (export/export_policy.py --checkpoint ...) with --policy.
+policy_path: "models/rpo_amp_untrained/policy.onnx"
+
+dds:
+  domain_id: 1
+  interface: "eth0"  # "lo" with a local sim; wlan0 for a remote sim.
+
+# Joint name (as in the ONNX) -> motor index in rt/lowcmd and rt/lowstate.
+# CONFIRM against the RPO hardware-interface config before the robot moves:
+# these follow the training joint order (left leg, right leg, torso).
+motors:
+  left_thigh_yaw_joint: 0
+  left_thigh_roll_joint: 1
+  left_thigh_pitch_joint: 2
+  left_knee_joint: 3
+  left_ankle_pitch_joint: 4
+  left_ankle_roll_joint: 5
+  right_thigh_yaw_joint: 6
+  right_thigh_roll_joint: 7
+  right_thigh_pitch_joint: 8
+  right_knee_joint: 9
+  right_ankle_pitch_joint: 10
+  right_ankle_roll_joint: 11
+  torso_joint: 12
+
+# Rotation from the IMU frame to base_link, as roll, pitch, yaw in rad. In
+# training the IMU sits at the base_link origin, unrotated; set this if the
+# real IMU is mounted otherwise.
+imu_to_base_rpy: [0.0, 0.0, 0.0]
+
+loop_rate_hz: 500  # rt/lowstate rate; rt/lowcmd is republished every tick.
+
+modes:
+  # Joints blend from the current pose with phase = tanh(t / blend_time_constant).
+  blend_time_constant: 2.5
+  # STAND holds each joint at the exported default pose with the policy's
+  # training gains (hips 100/3.3, knees and torso 150/5, ankles 40/2) times
+  # this scale. Lower it for a softer hold while the robot hangs.
+  stand_gain_scale: 1.0
+  # Per-joint overrides, by ONNX joint name, e.g.
+  # stand_kp: {torso_joint: 80.0}
+  # stand_kd: {torso_joint: 3.0}
+  damp_kd: 1.0  # Damping on every joint in DAMP (e-stop).
+
+teleop:
+  # Command ranges the operator can reach; the policy's training ranges in the
+  # ONNX metadata clamp them further (RPO-AMP: vx -0.5..1.0, vy +-0.5, yaw +-1.5).
+  lin_vel_x_range: [-0.5, 1.0]
+  lin_vel_y_range: [-0.5, 0.5]
+  ang_vel_z_range: [-1.5, 1.5]
+  key_lin_step: 0.1   # Terminal keys.
+  key_ang_step: 0.25
+  gamepad:
+    device: "/dev/input/js0"
+    deadzone: 0.1
+    # Linux joystick API indices (xpad / Xbox layout).
+    axis_lin_x: 1       # Left stick Y, inverted.
+    axis_lin_y: 0       # Left stick X, inverted.
+    axis_yaw: 3         # Right stick X, inverted.
+    axis_trigger: 5     # RT; > 0.5 when pressed.
+    button_a: 0         # Zero the twist; with RT: start the policy.
+    button_b: 1
+    button_y: 3         # Stand.
+    button_lb: 4        # LB + RB + B: e-stop.
+    button_rb: 5
+
+# Automatic DAMP conditions, checked only in POLICY. STAND is exempt: it is
+# used while the robot hangs or is lowered, where a trip would drop the legs.
+# The gamepad e-stop (LB+RB+B) and the damping on Ctrl-C are always active.
+safety:
+  tilt_enabled: true
+  stale_state_enabled: true
+  joint_limit_enabled: true
+  fault_enabled: true      # NaN targets, failed policy updates.
+  stale_state_ms: 50       # No rt/lowstate for this long -> DAMP.
+  max_tilt_rad: 1.0        # Base tilt from vertical -> DAMP (training ends at 60 deg).
+  joint_limit_margin: 0.15 # Beyond these limits in POLICY -> DAMP.
+  joint_limits:            # Joint frame, from rpo_rl_mjlab's rpo.xml ranges.
+    left_thigh_yaw_joint: [-1.0, 0.2]
+    left_thigh_roll_joint: [-0.2, 1.0]
+    left_thigh_pitch_joint: [-2.094, 0.7854]
+    left_knee_joint: [-0.2, 2.5]
+    left_ankle_pitch_joint: [-0.6, 0.6]
+    left_ankle_roll_joint: [-0.5, 0.5]
+    right_thigh_yaw_joint: [-0.2, 1.0]
+    right_thigh_roll_joint: [-1.0, 0.2]
+    right_thigh_pitch_joint: [-2.094, 0.7854]
+    right_knee_joint: [-0.2, 2.5]
+    right_ankle_pitch_joint: [-0.6, 0.6]
+    right_ankle_roll_joint: [-0.5, 0.5]
+    torso_joint: [-3.14, 3.14]
+
+realtime:
+  cpu: 3           # Pin the control thread; -1 leaves affinity alone.
+  fifo_priority: 0 # > 0 selects SCHED_FIFO (needs CAP_SYS_NICE / root).

@@ -15,8 +15,11 @@ namespace pineapple_exploy {
 ///
 /// Joints are addressed by their ONNX names through the config's motor map.
 /// The base orientation and angular velocity come from the IMU, rotated into
-/// base_link by the configured `imu_to_base`. Every target exploy writes lands
-/// in `targets()`, one JointCommand per configured joint.
+/// base_link by the configured `imu_to_base`. The policy's own IMU inputs
+/// (`sensor.imu.<name>.ang_vel_b_rt_w_in_b`, RPO's gyro) read the same base
+/// angular velocity: in training the IMU site sits at the base_link origin,
+/// unrotated. Every target exploy writes lands in `targets()`, one JointCommand
+/// per configured joint.
 class RobotState : public exploy::control::RobotStateInterface {
  public:
   explicit RobotState(const Config& config);
@@ -46,6 +49,10 @@ class RobotState : public exploy::control::RobotStateInterface {
   bool initBaseAngVelB(const exploy::control::BaseAngVelBInfo& info) override;
   std::optional<exploy::control::AngularVelocity> baseAngVelB(
       const exploy::control::BaseAngVelBInfo& info) const override;
+
+  bool initImuAngularVelocityImu(const exploy::control::ImuAngularVelocityImuInfo& info) override;
+  std::optional<exploy::control::AngularVelocity> imuAngularVelocityImu(
+      const exploy::control::ImuAngularVelocityImuInfo& info) const override;
 
   bool initJointPosition(const exploy::control::JointPositionInfo& info) override;
   bool initJointVelocity(const exploy::control::JointVelocityInfo& info) override;
