@@ -63,6 +63,48 @@ Its network is identical to the deployed `pineapple_rl_deploy/model/v3_distill/v
 (0 difference on the same observations), and its inputs match the flat policy's,
 so the C++ runtime runs either one.
 
+### Terrain CTS (pineapple_v3_terrain branch)
+
+The V3 terrain CTS tasks live on pineapple_rl_mjlab's `pineapple_v3_terrain`
+branch, which is checked out as a separate worktree. Each venv installs mjlab
+from one checkout, so the terrain export has its own:
+
+```sh
+git -C /home/csl/test/pineapple_rl_mjlab worktree add \
+  /home/csl/test/pineapple_rl_mjlab_terrain pineapple_v3_terrain
+MJLAB=/home/csl/test/pineapple_rl_mjlab_terrain VENV=$PWD/export/.venv-terrain \
+  export/setup_env.sh
+export/.venv-terrain/bin/python export/export_policy.py \
+  --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTS-Step-Calf40 \
+  --checkpoint /home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_terrain_cts/2026-12-09_20-20-44_delay20_bptt_orig/model_20968.pt \
+  --name pineapple_v3_terrain_cts --allow-evaluate-drift
+```
+
+The policy is blind: the deployed student reads the same inputs as the flat
+policy (joints, IMU, twist, base height), so the C++ runtime needs no changes.
+The height scan, foot and contact sensors feed only the critic and teacher, and
+are not graph inputs.
+
+`--allow-evaluate-drift` is needed because exploy `evaluate` runs the graph
+closed-loop on its own memory. This policy amplifies its wheel-action history by
+about 1.5x per step, so float32 rounding (2.7e-4 on a ~1 rad/s wheel target at
+step 38) fails that check. The report records `"passed": false`. Check the
+graph against the mjlab ONNX of the same checkpoint instead, with
+pineapple_rl_mjlab's `scripts/sim2sim/exploy_rl.py --reference`. That
+comparison re-syncs the action every step.
+
+The mjlab ONNX metadata rounds the default angles to three decimals, which
+gives the reference a 5e-4 offset. With that metadata replaced by the exact
+values, the two agree over 501 steps at 0.5 m/s on the terrain scene: action
+1.3e-6, obs 1.8e-7, velocity target 6.4e-6.
+
+The model was trained with a 0-20 ms command delay, which covers the measured
+leg latency (see Latency). Its calf gains are kp 40 / kd 1, higher than the
+flat policy's 25 / 0.5. Check that the daemon's calf limits allow this before
+the first run on the robot.
+
+### Exporter extensions
+
 The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/exporter.py`):
 - **Observation history:** a shift register exposed as graph memory.
 - **Height command:** `cmd.float.base_height`, the name the C++ runtime matches.
@@ -70,6 +112,11 @@ The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/ex
 - **Deploy metadata:** `deploy.default_joint_pos` (exact stand pose), `deploy.action_terms`, `deploy.task` and `deploy.checkpoint`.
 - **Distillation runners:** the student is exported. The teacher, whose ONNX
   files may no longer exist, is replaced by a stub, since export never runs it.
+- **CTS actors:** only the deployable student branch (`as_onnx`: normalizer,
+  history encoder, MLP) is exported.
+- **Simulation-only randomization:** encoder bias, default-pose, PD-gain and
+  torque randomization are removed before export, so the graph carries nominal
+  values.
 
 ## 2. Build and test on the Raspberry Pi 5
 
@@ -96,14 +143,14 @@ is its own. Some policies amplify a tiny numeric difference through that
 feedback: in Python, a 1e-6 perturbation makes the standup distillation drift by
 more than 10 while getting up. So each golden file stores `strict_steps`, the
 steps before a 1e-6 perturbation grows past 1e-4. Targets are compared strictly
-only up to there (flat: 231 of 501; distill: 82 of 701), and checked for sanity
-after.
+only up to there (flat: 231 of 501; distill: 82 of 701; terrain CTS: 25 of
+501), and checked for sanity after. At least 20 strict steps are required.
 
 Verified results:
 - **Golden replay:** within the strict steps, the worst target gap is 2.1e-5
-  (flat) and 2.8e-4 (distill, in a wheel velocity target).
-- **Inference time:** `update()` p50 is 0.31 ms and p99 is 0.76 ms, against a
-  20 ms budget.
+  (flat), 2.8e-4 (distill, in a wheel velocity target) and 1.1e-5 (terrain CTS).
+- **Inference time:** `update()` p50 is 0.31 ms and p99 is 0.76 ms (flat), and
+  0.43 / 0.97 ms (terrain CTS), against a 20 ms budget.
 
 ## 3. Sim in the loop (sim on workstation, controller on Pi)
 

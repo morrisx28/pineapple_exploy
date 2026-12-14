@@ -16,6 +16,7 @@ the targets.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import pathlib
 from dataclasses import dataclass, field
@@ -26,8 +27,14 @@ import numpy as np
 import onnxruntime as ort
 
 # Pineapple V3 sim2sim scene and solver options, as in pineapple_rl_mjlab's
-# scripts/sim2sim/config/pineapple_v3.yaml.
-MJLAB_ROOT = pathlib.Path("/home/csl/test/pineapple_rl_mjlab")
+# scripts/sim2sim/config/pineapple_v3.yaml. The checkout is the one this venv
+# installed mjlab from (setup_env.sh's MJLAB), located without importing it.
+_MJLAB_SPEC = importlib.util.find_spec("mjlab")
+MJLAB_ROOT = (
+  pathlib.Path(_MJLAB_SPEC.origin).parents[2]
+  if _MJLAB_SPEC is not None and _MJLAB_SPEC.origin is not None
+  else pathlib.Path("/home/csl/test/pineapple_rl_mjlab")
+)
 V3_SCENE = MJLAB_ROOT / "src/mjlab/asset_zoo/robots/pineapple_v3/xmls/sim2sim/scene.xml"
 UPRIGHT_Z = float(np.cos(1.0))
 

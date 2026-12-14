@@ -82,6 +82,15 @@ def main() -> None:
     "up during --standup-time with a zero twist, then track --vx",
   )
   parser.add_argument("--standup-time", type=float, default=4.0)
+  parser.add_argument(
+    "--allow-evaluate-drift",
+    action="store_true",
+    help="record an exploy evaluate failure instead of stopping. exploy's check "
+    "runs the graph closed-loop on its own memory; policies that amplify their "
+    "action history (the V3 terrain CTS ones, ~1.5x per step on the wheels) drift "
+    "from float32 rounding alone after a few dozen steps. Check those against the "
+    "mjlab ONNX with pineapple_rl_mjlab's exploy_rl.py --reference instead",
+  )
   args = parser.parse_args()
 
   out_dir = ROOT / "models" / args.name
@@ -94,8 +103,10 @@ def main() -> None:
     num_episodes=args.num_episodes,
     max_episode_steps=args.max_episode_steps,
   )
-  if not ok:
+  if not ok and not args.allow_evaluate_drift:
     raise SystemExit("exploy evaluate: graph and environment disagree.")
+  if not ok:
+    print("exploy evaluate drifted; continuing (--allow-evaluate-drift).")
 
   twist = (args.vx, 0.0, 0.0)
   start = {}
@@ -123,7 +134,7 @@ def main() -> None:
     "pineapple_rl_mjlab_rev": _git_rev(sim2sim.MJLAB_ROOT),
     "pineapple_exploy_rev": _git_rev(ROOT),
     "exploy_evaluate": {
-      "passed": True,
+      "passed": ok,
       "episodes": args.num_episodes,
       "max_episode_steps": args.max_episode_steps,
     },

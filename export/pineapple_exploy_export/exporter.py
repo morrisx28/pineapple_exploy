@@ -34,6 +34,13 @@ supports:
   joints each action term drives, task and checkpoint.
 * Action term state. Terms list the tensors they carry between steps in an
   ``export_memory`` attribute; each becomes a ``Memory`` component.
+* CTS actors (``mjlab.rl.cts``, pineapple_v3_terrain branch). A CTS actor reads
+  three groups (actor history, privileged state, teacher mask) and deploys only
+  its student branch, so that branch (``as_onnx``: normalizer, history encoder,
+  MLP) is exported instead of the whole model.
+* Simulation-only randomization (``SIM_ONLY_EVENTS``) is removed before the
+  environment is built; exploy would otherwise bake its per-env values (default
+  joint positions, PD gains, effort limits) into the graph or its metadata.
 
 See ``export_policy.py`` for the command line.
 """
@@ -78,6 +85,13 @@ from mjlab.utils.buffers import CircularBuffer
 from rsl_rl.algorithms import PPO, Distillation
 from rsl_rl.models import MLPModel, RNNModel
 from torch import nn
+
+try:  # Only on mjlab branches that have the CTS tasks.
+  from mjlab.rl.cts.model import (  # pyright: ignore[reportMissingImports]
+    CTSActorModel,
+  )
+except ImportError:
+  CTSActorModel = None
 
 
 def _sanitize(name: str) -> str:
@@ -464,6 +478,29 @@ def make_actor(env, model: MLPModel | RNNModel, device: str) -> ExportableActor:
   return actor
 
 
+class CtsStudentActor(ExportableActor):
+  """The deployable student branch of a CTS actor, as an exploy actor."""
+
+  is_recurrent = False
+
+  def __init__(self, model: nn.Module) -> None:
+    super().__init__()
+    self.student = model.as_onnx(verbose=False)  # pyright: ignore[reportCallIssue]
+
+  def forward(self, obs: torch.Tensor) -> torch.Tensor:
+    return self.student(obs)
+
+  def reset(self, dones: torch.Tensor | None = None) -> None:
+    """The student is stateless."""
+
+
+def export_actor(env, model: nn.Module, device: str) -> ExportableActor:
+  if CTSActorModel is not None and isinstance(model, CTSActorModel):
+    return CtsStudentActor(model).to(device).eval()
+  assert isinstance(model, (MLPModel, RNNModel))
+  return make_actor(env, model, device=device)
+
+
 def _joint_pos_biased(self: EntityDataSource) -> torch.Tensor:
   return self.joint_pos
 
@@ -471,6 +508,15 @@ def _joint_pos_biased(self: EntityDataSource) -> torch.Tensor:
 ##
 # Export.
 ##
+
+
+# Startup / reset randomization that only exists in simulation.
+SIM_ONLY_EVENTS = (
+  "encoder_bias",
+  "randomize_default_joint_pos",
+  "randomize_pd_gains",
+  "randomize_motor_torque",
+)
 
 
 def export(
@@ -490,7 +536,8 @@ def export(
   env_cfg = load_env_cfg(task, play=True)
   train_commands = dict(load_env_cfg(task, play=False).commands)
   env_cfg.scene.num_envs = 1
-  env_cfg.events.pop("encoder_bias", None)
+  for name in SIM_ONLY_EVENTS:
+    env_cfg.events.pop(name, None)
   base_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode=None)
   base_env.reset()
 
@@ -514,7 +561,7 @@ def export(
     sensors[sensor_name]._data = original  # pyright: ignore[reportAttributeAccessIssue]
   exportable_env._raycaster_data_list.clear()
   restore_sensors = freeze_sensor_data(sensors)
-  actor = make_actor(exportable_env, model, device=device)
+  actor = export_actor(exportable_env, model, device=device)
 
   ctx = exportable_env.context_manager()
   entities = base_env.scene.entities

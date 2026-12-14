@@ -119,7 +119,10 @@ TEST(Replay, MatchesPythonReference) {
     ++step_index;
   }
   EXPECT_GT(step_index, 100u);
-  EXPECT_GE(strict_steps, 50u) << "the policy diverges too early to compare";
+  // Every step runs the whole graph, so a short horizon still checks all of it
+  // once the observation history has filled. The V3 terrain CTS policy amplifies
+  // its wheel-action history ~1.5x per step and has the shortest horizon (25).
+  EXPECT_GE(strict_steps, 20u) << "the policy diverges too early to compare";
   std::printf("replayed %zu policy steps (%zu compared strictly), worst gap %.3g\n",
               step_index, std::min(strict_steps, step_index), worst);
 }

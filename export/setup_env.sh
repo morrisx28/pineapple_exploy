@@ -9,7 +9,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 MJLAB="${MJLAB:-/home/csl/test/pineapple_rl_mjlab}"
 EXPLOY_REV="a02905cf173077023e849267115efab8c9b1e620"
-VENV="$HERE/.venv"
+VENV="${VENV:-$HERE/.venv}"
 
 uv venv --python 3.12 "$VENV"
 REQS="$(mktemp)"
