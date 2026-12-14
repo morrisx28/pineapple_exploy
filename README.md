@@ -132,6 +132,40 @@ agrees over 501 steps for +0.5 m/s, a 0.8 rad/s turn and -0.3 m/s: action
 sim2sim the policy tracks 0.48 m/s forward. Backward it reaches only -0.09 m/s
 for -0.3. Both graphs do the same, so that comes from the policy, not the export.
 
+### CTBC (contact-triggered blind climbing)
+
+The three CTBC policies in `pineapple_rl_deploy/model/v3_ctbc/` exist only as
+mjlab ONNX: `2026-08-05_04-45-33`, `2026-08-08_23-07-35` and
+`2026-08-11_05-56-29`. Each one is rebuilt into a checkpoint with the same tool,
+which also handles plain MLP actors. The rebuilt checkpoints match their ONNX to
+2-6e-6. Each one is then exported as `Mjlab-Velocity-Terrain-Pineapple-V3-1-CTBC`
+to `models/pineapple_v3_ctbc_<date>/`:
+
+```sh
+RUN=2026-08-11_05-56-29
+CKPT=/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_terrain_ctbc/$RUN/model_from_onnx.pt
+export/.venv-terrain/bin/python export/checkpoint_from_mjlab_onnx.py \
+  --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTBC \
+  --onnx /home/csl/pineapple/pineapple_rl_deploy/model/v3_ctbc/$RUN.onnx --out $CKPT
+export/.venv-terrain/bin/python export/export_policy.py \
+  --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTBC --checkpoint $CKPT \
+  --name pineapple_v3_ctbc_20260811 --allow-evaluate-drift
+```
+
+CTBC's leg action term adds a feedforward lift when a wheel's contact sensor
+reports a riser. The robot has no contact force sensor, and the deployed
+configuration (play) runs with that feedforward at zero. The exporter checks
+that it is zero and then processes the term as a plain joint position action.
+Without this, the trigger's contact sensing would appear as graph inputs the
+robot cannot provide. The observation splits the last action into
+`actions_leg` and `actions_wheel`, which the graph handles itself. Gains are
+40 / 25 / 25 (kd 1 / 0.5 / 0.5) on hip / thigh / calf, and the height is fixed
+at 0.40 m.
+
+Each export agrees with its original ONNX (exact default angles) over 501 steps
+for +0.5 m/s, a 0.8 rad/s turn and -0.3 m/s: action ≤ 3.3e-6. All three track
+0.46-0.50 m/s forward. Backward they reach only -0.12 to -0.14 m/s for -0.3.
+
 ### Exporter extensions
 
 The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/exporter.py`):
@@ -143,6 +177,9 @@ The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/ex
   files may no longer exist, is replaced by a stub, since export never runs it.
 - **CTS actors:** only the deployable student branch (`as_onnx`: normalizer,
   history encoder, MLP) is exported.
+- **Zero contact-triggered feedforward:** CTBC's leg term is processed as a
+  plain joint position action once its feedforward is provably zero, and the
+  export fails otherwise.
 - **Simulation-only randomization:** encoder bias, default-pose, PD-gain and
   torque randomization are removed before export, so the graph carries nominal
   values.
@@ -173,15 +210,15 @@ feedback: in Python, a 1e-6 perturbation makes the standup distillation drift by
 more than 10 while getting up. So each golden file stores `strict_steps`, the
 steps before a 1e-6 perturbation grows past 1e-4. Targets are compared strictly
 only up to there (flat: 231 of 501; distill: 82 of 701; terrain CTS: 25 of
-501; step_bptt: 55 of 501), and checked for sanity after. At least 20 strict steps are required.
+501; step_bptt: 55 of 501; CTBC: all 501), and checked for sanity after. At least 20 strict steps are required.
 
 Verified results:
 - **Golden replay:** within the strict steps, the worst target gap is 2.1e-5
   (flat), 2.8e-4 (distill, in a wheel velocity target), 1.1e-5 (terrain CTS)
-  and 2.3e-5 (step_bptt).
+  2.3e-5 (step_bptt) and at most 1.1e-5 (CTBC).
 - **Inference time:** `update()` p50 is 0.31 ms and p99 is 0.76 ms (flat), and
-  0.43 / 0.97 ms (terrain CTS) and 0.92 / 0.98 ms (step_bptt), against a 20 ms
-  budget.
+  0.43 / 0.97 ms (terrain CTS), 0.92 / 0.98 ms (step_bptt) and 0.76 / 0.83 ms
+  (CTBC), against a 20 ms budget.
 
 ## 3. Sim in the loop (sim on workstation, controller on Pi)
 

@@ -38,6 +38,11 @@ supports:
   three groups (actor history, privileged state, teacher mask) and deploys only
   its student branch, so that branch (``as_onnx``: normalizer, history encoder,
   MLP) is exported instead of the whole model.
+* Contact-triggered feedforward (CTBC's ``ContactTriggeredGaitAction``). The
+  real robot has no contact force sensor, and the deployed configuration runs
+  with the feedforward off. The term would still trace its contact trigger into
+  the graph, so a term whose feedforward is provably zero is processed as the
+  plain ``JointPositionAction`` it then equals.
 * Simulation-only randomization (``SIM_ONLY_EVENTS``) is removed before the
   environment is built; exploy would otherwise bake its per-env values (default
   joint positions, PD gains, effort limits) into the graph or its metadata.
@@ -51,6 +56,7 @@ import dataclasses
 import json
 import pathlib
 import re
+import types
 from collections.abc import Callable
 from dataclasses import asdict
 
@@ -67,7 +73,7 @@ from exploy.exporter.frameworks.mjlab.actor import RslRlV5Actor, make_exportable
 from exploy.exporter.frameworks.mjlab.entity_data import EntityDataSource
 from exploy.exporter.frameworks.mjlab.env import MjlabExportableEnvironment
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.envs.mdp.actions.actions import BaseAction
+from mjlab.envs.mdp.actions.actions import BaseAction, JointPositionAction
 from mjlab.managers.action_manager import ActionManager
 from mjlab.managers.command_manager import CommandManager, NullCommandManager
 from mjlab.managers.observation_manager import ObservationManager
@@ -510,6 +516,39 @@ def _joint_pos_biased(self: EntityDataSource) -> torch.Tensor:
 ##
 
 
+def drop_zero_feedforward(action_manager: ActionManager) -> None:
+  """Process joint position terms with a zero contact-triggered feedforward as
+  plain ``JointPositionAction`` terms.
+
+  A ``ContactTriggeredGaitAction`` outputs ``k_fb * action + k_ff * lift``,
+  with ``k_ff`` the constant if one is set and otherwise 0 once there is no
+  anneal schedule (the play and deploy configuration). With ``k_fb`` = 1 and
+  ``k_ff`` = 0 it equals a plain joint position action, but its trigger still
+  reads the contact sensor. The term itself stays (CTBC rewards and critic
+  observations require it); only its action processing is replaced, so its
+  swing state stays at rest.
+  """
+  for name, term in action_manager._terms.items():
+    cfg = term.cfg
+    if not isinstance(term, JointPositionAction) or not hasattr(
+      cfg, "k_ff_anneal_steps"
+    ):
+      continue
+    constant = cfg.k_ff_constant  # pyright: ignore[reportAttributeAccessIssue]
+    anneal = cfg.k_ff_anneal_steps  # pyright: ignore[reportAttributeAccessIssue]
+    k_fb = cfg.k_fb  # pyright: ignore[reportAttributeAccessIssue]
+    k_ff_off = constant == 0.0 or (constant is None and anneal <= 0)
+    if not k_ff_off or k_fb != 1.0:
+      raise ValueError(
+        f"action '{name}' has an active contact-triggered feedforward "
+        f"(k_fb {k_fb}, k_ff_constant {constant}, k_ff_anneal_steps {anneal}); "
+        "the robot cannot sense the contacts it needs"
+      )
+    term.process_actions = types.MethodType(  # type: ignore[method-assign]
+      JointPositionAction.process_actions, term
+    )
+
+
 # Startup / reset randomization that only exists in simulation.
 SIM_ONLY_EVENTS = (
   "encoder_bias",
@@ -539,6 +578,7 @@ def export(
   for name in SIM_ONLY_EVENTS:
     env_cfg.events.pop(name, None)
   base_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode=None)
+  drop_zero_feedforward(base_env.action_manager)
   base_env.reset()
 
   agent_cfg = load_rl_cfg(task)

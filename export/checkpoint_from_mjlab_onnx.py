@@ -1,10 +1,13 @@
-"""Rebuild an rsl_rl checkpoint from a CTS policy's mjlab ONNX export.
+"""Rebuild an rsl_rl checkpoint from a policy's mjlab ONNX export.
 
-Some runs keep only mjlab's ONNX (the deployable student: normalizer, history
-encoder, MLP), not the ``model_*.pt``. This builds the task's runner, copies the
-student weights from the ONNX into its CTS actor and saves a checkpoint that
-``export_policy.py`` takes like any other. Only the student is restored; the
-teacher and critic stay randomly initialized, and export never runs them.
+Some policies survive only as mjlab's ONNX, not the ``model_*.pt``. This builds
+the task's runner, copies the deployed weights from the ONNX into its actor and
+saves a checkpoint that ``export_policy.py`` takes like any other. Two actor
+kinds are supported:
+
+* ``MLPModel``: observation normalizer and MLP.
+* CTS actors: the deployable student (normalizer, history encoder, MLP). The
+  teacher and critic stay randomly initialized; export never runs them.
 
   export/.venv-terrain/bin/python export/checkpoint_from_mjlab_onnx.py \\
       --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTS-Legacy10k \\
@@ -32,12 +35,21 @@ from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from mjlab.rl.cts.model import CTSActorModel  # pyright: ignore[reportMissingImports]
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from onnx import numpy_helper
+from rsl_rl.models import MLPModel
 from rsl_rl.modules import EmpiricalNormalization
 
-STUDENT_PREFIXES = ("proprioceptive_encoder.", "mlp.")
+
+def onnx_layout(actor: torch.nn.Module) -> tuple[tuple[str, ...], str, str]:
+  """Weight prefixes, the ONNX normalizer name and the actor's normalizer."""
+  if isinstance(actor, CTSActorModel):
+    return ("proprioceptive_encoder.", "mlp."), "normalizer", "proprio_normalizer"
+  if isinstance(actor, MLPModel):
+    return ("mlp.",), "obs_normalizer", "obs_normalizer"
+  raise TypeError(f"unsupported actor {type(actor).__name__}")
 
 
 def load_student(actor: torch.nn.Module, onnx_path: pathlib.Path) -> None:
+  prefixes, onnx_norm, actor_norm = onnx_layout(actor)
   weights = {
     init.name: numpy_helper.to_array(init)
     for init in onnx.load(str(onnx_path)).graph.initializer
@@ -46,16 +58,16 @@ def load_student(actor: torch.nn.Module, onnx_path: pathlib.Path) -> None:
   rest = dict(weights)
   with torch.no_grad():
     for name, value in weights.items():
-      if not name.startswith(STUDENT_PREFIXES):
+      if not name.startswith(prefixes):
         continue
       target = params[name]
       if tuple(target.shape) != value.shape:
         raise ValueError(f"{name}: ONNX {value.shape}, model {tuple(target.shape)}")
       target.copy_(torch.from_numpy(value))
       del rest[name]
-    norm = actor.proprio_normalizer
+    norm = getattr(actor, actor_norm)
     assert isinstance(norm, EmpiricalNormalization)
-    mean = rest.pop("normalizer._mean")
+    mean = rest.pop(f"{onnx_norm}._mean")
     if len(rest) != 1:
       raise ValueError(f"expected one folded normalizer constant, got {list(rest)}")
     std = next(iter(rest.values())) - np.float32(norm.eps)
@@ -95,7 +107,7 @@ def check_student(
 
 def main() -> None:
   parser = argparse.ArgumentParser(
-    description="Rebuild an rsl_rl checkpoint from a CTS policy's mjlab ONNX."
+    description="Rebuild an rsl_rl checkpoint from a policy's mjlab ONNX."
   )
   parser.add_argument("--task", required=True)
   parser.add_argument("--onnx", type=pathlib.Path, required=True)
@@ -110,9 +122,6 @@ def main() -> None:
   runner_cls = load_runner_cls(args.task) or MjlabOnPolicyRunner
   runner = runner_cls(wrapped, asdict(agent_cfg), log_dir=None, device="cpu")
   actor = runner.alg.actor
-  if not isinstance(actor, CTSActorModel):
-    raise TypeError(f"{args.task} has no CTS actor ({type(actor).__name__})")
-
   load_student(actor, args.onnx)
   gap = check_student(actor, args.onnx, rollout_obs(wrapped, actor))
   runner.cfg["upload_model"] = False
