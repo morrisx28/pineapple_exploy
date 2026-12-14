@@ -103,6 +103,35 @@ leg latency (see Latency). Its calf gains are kp 40 / kd 1, higher than the
 flat policy's 25 / 0.5. Check that the daemon's calf limits allow this before
 the first run on the robot.
 
+#### Runs without a `.pt`: step_bptt (model_13002)
+
+The `2026-11-25_08-24-24_step_bptt` run keeps only mjlab's ONNX, so
+`export/checkpoint_from_mjlab_onnx.py` rebuilds a checkpoint from it. It builds
+the task's runner, copies the student weights (history encoder, MLP and
+normalizer) into the CTS actor, and checks the rebuilt student against the ONNX
+on rollout observations (2.9e-6). The run's `params/env.yaml` matches the
+Legacy10k environment: calf PD 25 / 0.5, 0-15 ms delay, a fixed 0.40 m height,
+and no default-pose, PD-gain or torque randomization. Step's riser rewards
+don't change the export.
+
+```sh
+RUN=/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_terrain_cts/2026-11-25_08-24-24_step_bptt
+export/.venv-terrain/bin/python export/checkpoint_from_mjlab_onnx.py \
+  --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTS-Legacy10k \
+  --onnx $RUN/2026-11-25_08-24-24_step_bptt_model_13002.onnx \
+  --out $RUN/model_13002_from_onnx.pt
+export/.venv-terrain/bin/python export/export_policy.py \
+  --task Mjlab-Velocity-Terrain-Pineapple-V3-1-CTS-Legacy10k \
+  --checkpoint $RUN/model_13002_from_onnx.pt \
+  --name pineapple_v3_terrain_cts_step_bptt --allow-evaluate-drift
+```
+
+Compared with the run's original mjlab ONNX (exact default angles), the export
+agrees over 501 steps for +0.5 m/s, a 0.8 rad/s turn and -0.3 m/s: action
+≤ 1.3e-6, velocity target ≤ 6.7e-6. exploy `evaluate` drifts at step 97. In
+sim2sim the policy tracks 0.48 m/s forward. Backward it reaches only -0.09 m/s
+for -0.3. Both graphs do the same, so that comes from the policy, not the export.
+
 ### Exporter extensions
 
 The exporter extends exploy's mjlab exporter (`export/pineapple_exploy_export/exporter.py`):
@@ -144,13 +173,15 @@ feedback: in Python, a 1e-6 perturbation makes the standup distillation drift by
 more than 10 while getting up. So each golden file stores `strict_steps`, the
 steps before a 1e-6 perturbation grows past 1e-4. Targets are compared strictly
 only up to there (flat: 231 of 501; distill: 82 of 701; terrain CTS: 25 of
-501), and checked for sanity after. At least 20 strict steps are required.
+501; step_bptt: 55 of 501), and checked for sanity after. At least 20 strict steps are required.
 
 Verified results:
 - **Golden replay:** within the strict steps, the worst target gap is 2.1e-5
-  (flat), 2.8e-4 (distill, in a wheel velocity target) and 1.1e-5 (terrain CTS).
+  (flat), 2.8e-4 (distill, in a wheel velocity target), 1.1e-5 (terrain CTS)
+  and 2.3e-5 (step_bptt).
 - **Inference time:** `update()` p50 is 0.31 ms and p99 is 0.76 ms (flat), and
-  0.43 / 0.97 ms (terrain CTS), against a 20 ms budget.
+  0.43 / 0.97 ms (terrain CTS) and 0.92 / 0.98 ms (step_bptt), against a 20 ms
+  budget.
 
 ## 3. Sim in the loop (sim on workstation, controller on Pi)
 
