@@ -1,0 +1,27 @@
+{
+  "exported": "2026-12-14T13:44:13",
+  "task": "Mjlab-Velocity-Terrain-Pineapple-V3-1-CTS-Legacy10k",
+  "checkpoint": "/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_terrain_cts/2026-11-25_08-24-24_step_bptt/model_13002_from_onnx.pt",
+  "pineapple_rl_mjlab_rev": "c2a653a3",
+  "pineapple_exploy_rev": "6f16663-dirty",
+  "exploy_evaluate": {
+    "passed": false,
+    "episodes": 2,
+    "max_episode_steps": 500
+  },
+  "sim2sim": {
+    "twist": [
+      0.5,
+      0.0,
+      0.0
+    ],
+    "height": 0.4,
+    "start": "stand",
+    "mean_vx": 0.47773531005354103,
+    "mean_vy": -0.0006167012282346225,
+    "mean_yaw_rate": -0.014249827932960736,
+    "min_up_z": 0.9992744433876461,
+    "fell": false
+  },
+  "golden_steps": 501
+}
