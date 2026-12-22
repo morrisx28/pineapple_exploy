@@ -15,7 +15,6 @@
 #include <cstdio>
 #include <cstring>
 #include <exploy/controller.hpp>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -25,6 +24,7 @@
 #include <vector>
 
 #include "pineapple_exploy/config.hpp"
+#include "pineapple_exploy/csv_logger.hpp"
 #include "pineapple_exploy/dds_link.hpp"
 #include "pineapple_exploy/modes.hpp"
 #include "pineapple_exploy/policy.hpp"
@@ -205,31 +205,52 @@ int bench(ex::OnnxRLController& controller, pe::RobotState& state, pe::Teleop& t
   return state.targetsComplete() ? 0 : 1;
 }
 
-void writeLogHeader(std::ofstream& log, const pe::RobotState& state) {
-  log << "t_s,mode,vx,vy,wz,height,qw,qx,qy,qz,gx,gy,gz";
+void formatLogHeader(std::string& out, const pe::RobotState& state) {
+  out += "t_s,mode,vx,vy,wz,height,qw,qx,qy,qz,gx,gy,gz";
   for (const auto& n : state.jointNames()) {
-    log << ',' << n << "_q," << n << "_dq," << n << "_q_cmd," << n << "_dq_cmd," << n
-        << "_kp," << n << "_kd," << n << "_tau_cmd";
+    for (const char* field : {"_q", "_dq", "_q_cmd", "_dq_cmd", "_kp", "_kd", "_tau_cmd"}) {
+      out += ',';
+      out += n;
+      out += field;
+    }
   }
-  log << '\n';
+  out += '\n';
 }
 
-void writeLogRow(std::ofstream& log, double t, pe::Mode mode, const pe::Teleop& teleop,
-                 const pe::RobotState& state, const std::vector<pe::JointCommand>& cmds) {
+/// v as std::ostream prints a double by default (%g, 6 digits), so rows match
+/// the logs written before CsvLogger.
+void appendNumber(std::string& out, double v) {
+  char buf[32];
+  const int n = std::snprintf(buf, sizeof(buf), "%g", v);
+  out.append(buf, static_cast<size_t>(n));
+}
+
+void appendField(std::string& out, double v) {
+  out += ',';
+  appendNumber(out, v);
+}
+
+/// One CSV row in out. Formats into memory only: the control loop must not
+/// touch the disk (see CsvLogger).
+void formatLogRow(std::string& out, double t, pe::Mode mode, const pe::Teleop& teleop,
+                  const pe::RobotState& state, const std::vector<pe::JointCommand>& cmds) {
   const auto& s = state.snapshot();
   const auto tw = teleop.twist();
   const auto q = state.baseQuat();
   const auto g = state.baseAngVel();
-  log << t << ',' << pe::modeName(mode) << ',' << tw.x() << ',' << tw.y() << ',' << tw.z()
-      << ',' << teleop.height() << ',' << q.w() << ',' << q.x() << ',' << q.y() << ','
-      << q.z() << ',' << g.x() << ',' << g.y() << ',' << g.z();
+  appendNumber(out, t);
+  out += ',';
+  out += pe::modeName(mode);
+  for (const double v : {tw.x(), tw.y(), tw.z(), teleop.height(), q.w(), q.x(), q.y(), q.z(),
+                         g.x(), g.y(), g.z()}) {
+    appendField(out, v);
+  }
   for (size_t j = 0; j < cmds.size(); ++j) {
     const int m = state.motorIndices()[j];
     const auto& c = cmds[j];
-    log << ',' << s.q[m] << ',' << s.dq[m] << ',' << c.q << ',' << c.dq << ',' << c.kp << ','
-        << c.kd << ',' << c.tau;
+    for (const double v : {s.q[m], s.dq[m], c.q, c.dq, c.kp, c.kd, c.tau}) appendField(out, v);
   }
-  log << '\n';
+  out += '\n';
 }
 
 int run(const Args& args) {
@@ -292,10 +313,16 @@ int run(const Args& args) {
   }
   std::cout << "rt/lowstate received; PASSIVE (no torque)\n";
 
-  std::ofstream log;
+  // Rows are queued in memory and written by the logger's own thread.
+  std::unique_ptr<pe::CsvLogger> log;
+  std::string row;
+  row.reserve(4096);
   if (!args.log_path.empty()) {
-    log.open(args.log_path);
-    writeLogHeader(log, state);
+    pe::CsvLogger::Options log_options;
+    log_options.avoid_cpu = cfg.realtime.cpu;
+    log = std::make_unique<pe::CsvLogger>(args.log_path, log_options);
+    formatLogHeader(row, state);
+    log->append(row);
   }
 
   const auto period_us = static_cast<uint64_t>(1e6 / cfg.loop_rate_hz);
@@ -369,7 +396,11 @@ int run(const Args& args) {
       }
     }
     link.publish(commands, state.motorIndices());
-    if (log.is_open()) writeLogRow(log, (now - start_us) * 1e-6, modes.mode(), teleop, state, commands);
+    if (log) {
+      row.clear();
+      formatLogRow(row, (now - start_us) * 1e-6, modes.mode(), teleop, state, commands);
+      log->append(row);
+    }
 
     if (now >= next_status_us) {
       next_status_us = now + 500'000;
@@ -398,6 +429,13 @@ int run(const Args& args) {
     std::this_thread::sleep_for(std::chrono::microseconds(period_us));
   }
   teleop.stop();
+  if (log) {
+    log->close();
+    if (log->dropped() > 0 || !log->ok()) {
+      std::cerr << "log " << args.log_path << ": " << log->dropped() << " rows dropped"
+                << (log->ok() ? "" : ", a write failed") << "\n";
+    }
+  }
   return 0;
 }
 

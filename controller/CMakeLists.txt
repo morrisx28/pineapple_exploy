@@ -54,6 +54,7 @@ add_library(pineapple_exploy_core STATIC
   src/modes.cpp
   src/safety.cpp
   src/policy.cpp
+  src/csv_logger.cpp
 )
 target_include_directories(pineapple_exploy_core PUBLIC include)
 target_link_libraries(pineapple_exploy_core PUBLIC
@@ -90,6 +91,10 @@ if(PINEAPPLE_EXPLOY_TESTS)
     PINEAPPLE_TEST_MODEL_DIR="${PINEAPPLE_EXPLOY_ROOT}/models/${PINEAPPLE_TEST_MODEL}")
   include(GoogleTest)
   gtest_discover_tests(replay_test)
+
+  add_executable(csv_logger_test test/csv_logger_test.cpp)
+  target_link_libraries(csv_logger_test PRIVATE pineapple_exploy_core GTest::gtest_main)
+  gtest_discover_tests(csv_logger_test)
 
   # Golden replay of every exported model that has golden data.
   file(GLOB _goldens "${PINEAPPLE_EXPLOY_ROOT}/models/*/golden.json")
