@@ -214,6 +214,15 @@ void formatLogHeader(std::string& out, const pe::RobotState& state) {
       out += field;
     }
   }
+  // Motor feedback goes after the 69 original columns so positional readers
+  // of older logs still line up.
+  for (const char* field : {"_tau_est", "_temp", "_err"}) {
+    for (const auto& n : state.jointNames()) {
+      out += ',';
+      out += n;
+      out += field;
+    }
+  }
   out += '\n';
 }
 
@@ -250,6 +259,11 @@ void formatLogRow(std::string& out, double t, pe::Mode mode, const pe::Teleop& t
     const auto& c = cmds[j];
     for (const double v : {s.q[m], s.dq[m], c.q, c.dq, c.kp, c.kd, c.tau}) appendField(out, v);
   }
+  // Same order as formatLogHeader: tau_est for every joint, then temp, then err.
+  const auto& motors = state.motorIndices();
+  for (const int m : motors) appendField(out, s.tau[m]);
+  for (const int m : motors) appendField(out, s.temperature[m]);
+  for (const int m : motors) appendField(out, s.motor_mode[m]);
   out += '\n';
 }
 

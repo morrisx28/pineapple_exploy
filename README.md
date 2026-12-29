@@ -276,6 +276,9 @@ and holds the default pose at about 0° pitch. It then sits again.
 3. Start the controller: `pineapple_exploy_controller --interface eth0 --log run.csv`.
    It starts in **PASSIVE** (no torque). Check the status line: `up_z` ≈ 1 and a
    state age of a few ms.
+   Each log row ends with the motors' own feedback for every joint: `<joint>_tau_est`
+   (joint torque from motor current, N·m), `<joint>_temp` (driver MOSFET °C) and
+   `<joint>_err` (Damiao error code).
 4. Use the gamepad:
    - **X** sits.
    - **Y** stands (blends to the exported default pose).
@@ -357,6 +360,32 @@ daemon and its 500 Hz publishing. Compare the total with training: the V3
 policies randomized actuator delay over 0–15 ms (0–3 physics steps of 5 ms),
 on top of the 20 ms control period. The probe warns when the worst case
 exceeds that.
+
+### Standalone version: `cmd_torque_latency`
+
+`controller/standalone/cmd_torque_latency.cpp` makes the same measurement in
+one file that needs only unitree_sdk2: no exploy, onnxruntime, yaml-cpp or
+controller config. Motors are addressed by rt/lowcmd slot (0 hip_l, 1 thigh_l,
+2 calf_l, 3 wheel_l, 4-7 the right side). Every slot below `--num-motors`
+(default 8) holds its start position, because the daemon sends an MIT command
+to every slot on each rt/lowcmd. The tested slot gets the step. Before each
+step it waits a random 0-2 ms, so the step's phase against rt/lowstate
+averages out over the trials. Besides `torque` it reports `tau50`: the time
+for tau_est to reach half of the ideal MIT jump `kp * step`.
+
+```sh
+# Build on its own (also built by the controller project / pi_build.sh)
+cmake -S controller/standalone -B controller/standalone/build && cmake --build controller/standalone/build
+# Pi, robot hung, hardware interface running
+controller/standalone/build/cmd_torque_latency --interface eth0 --motor 1 --motor 5 --csv ~/cmd_torque.csv
+#   --trials N; --step / --kp / --kd; --hold-kp / --hold-kd; --direction auto|+1|-1;
+#   --rt for SCHED_FIFO; --yes skips the "is the robot hung?" prompt
+```
+
+The first step goes toward q = 0 unless `--direction` says otherwise. It
+aborts and damps under the same conditions as `latency_probe`. In the MuJoCo sim
+(`--interface lo`) the numbers are not meaningful: the sim publishes at 200 Hz
+and steps physics every 5 ms. Use it only to check that the tool runs.
 
 ## Controller modes
 

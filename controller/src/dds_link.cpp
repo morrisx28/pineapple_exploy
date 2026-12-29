@@ -38,6 +38,7 @@ struct DdsLink::Impl {
       snap.dq[i] = m.dq();
       snap.tau[i] = m.tau_est();
       snap.motor_mode[i] = m.mode();
+      snap.temperature[i] = m.temperature();
     }
     const auto& imu = msg.imu_state();
     snap.imu_quat = Eigen::Quaterniond(imu.quaternion()[0], imu.quaternion()[1],

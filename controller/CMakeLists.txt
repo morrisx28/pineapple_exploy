@@ -74,6 +74,12 @@ target_compile_definitions(pineapple_exploy_latency_probe PRIVATE
   PINEAPPLE_EXPLOY_ROOT="${PINEAPPLE_EXPLOY_ROOT}")
 target_compile_options(pineapple_exploy_latency_probe PRIVATE -Wall -Wextra)
 
+# The same measurement as one file on unitree_sdk2 alone; also builds on its
+# own from standalone/CMakeLists.txt.
+add_executable(cmd_torque_latency standalone/cmd_torque_latency.cpp)
+target_link_libraries(cmd_torque_latency PRIVATE unitree_sdk2 Threads::Threads)
+target_compile_options(cmd_torque_latency PRIVATE -Wall -Wextra)
+
 option(PINEAPPLE_EXPLOY_TESTS "Build the replay tests" ON)
 if(PINEAPPLE_EXPLOY_TESTS)
   enable_testing()
