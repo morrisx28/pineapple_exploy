@@ -49,7 +49,8 @@ teleop:
   # Command ranges the operator can reach; the policy's training ranges in the
   # ONNX metadata clamp them further.
   lin_vel_x_range: [-0.5, 1.5]
-  lin_vel_y_range: [0.0, 0.0]
+  lin_vel_y_range: [-0.25, 0.25]  # Only the stepping policy trained a lateral twist;
+                                  # the others' training range (0) clamps it away.
   ang_vel_z_range: [-2.0, 2.0]
   height_init: 0.40
   height_range: [0.30, 0.45]

@@ -14,6 +14,10 @@ Steps, each of which must pass:
    forward command without falling.
 3. Record that run's per-step inputs and joint targets as ``golden.json`` for
    the C++ replay test.
+
+``--default-joint-pos NAME=RAD`` (repeatable) exports a policy trained with a
+different default pose than the task has now; the sim2sim check then starts
+from that pose too.
 """
 
 from __future__ import annotations
@@ -63,6 +67,13 @@ def _git_rev(path: pathlib.Path) -> str:
     return "unknown"
 
 
+def _joint_value(text: str) -> tuple[str, float]:
+  name, sep, value = text.partition("=")
+  if not sep or not name:
+    raise argparse.ArgumentTypeError(f"expected NAME=RAD, got {text!r}")
+  return name, float(value)
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(
     description="Export a Pineapple policy with exploy and check it."
@@ -91,7 +102,17 @@ def main() -> None:
     "from float32 rounding alone after a few dozen steps. Check those against the "
     "mjlab ONNX with pineapple_rl_mjlab's exploy_rl.py --reference instead",
   )
+  parser.add_argument(
+    "--default-joint-pos",
+    type=_joint_value,
+    action="append",
+    default=[],
+    metavar="NAME=RAD",
+    help="override the task's default position of a joint (repeatable), for a "
+    "policy trained before the default pose changed",
+  )
   args = parser.parse_args()
+  default_joint_pos = dict(args.default_joint_pos)
 
   out_dir = ROOT / "models" / args.name
   policy = out_dir / "policy.onnx"
@@ -102,6 +123,7 @@ def main() -> None:
     filename=policy.name,
     num_episodes=args.num_episodes,
     max_episode_steps=args.max_episode_steps,
+    default_joint_pos=default_joint_pos,
   )
   if not ok and not args.allow_evaluate_drift:
     raise SystemExit("exploy evaluate: graph and environment disagree.")
@@ -110,6 +132,8 @@ def main() -> None:
 
   twist = (args.vx, 0.0, 0.0)
   start = {}
+  if default_joint_pos:
+    start = {"start_joint_pos": default_joint_pos}
   if args.start_sit:
     start = {
       "start_joint_pos": SIT_JOINT_POS,
@@ -119,7 +143,7 @@ def main() -> None:
   duration = args.duration + (args.standup_time if args.start_sit else 0.0)
   result = sim2sim.run(policy, twist, args.height, duration, record=True, **start)
   summary = result.summary()
-  where = "sit" if start else "stand"
+  where = "sit" if args.start_sit else "stand"
   print(f"sim2sim {twist}, height {args.height}, start {where}: {summary}")
   if summary["fell"] or summary["mean_vx"] < 0.6 * args.vx:
     raise SystemExit("sim2sim check failed: the robot fell or did not track vx.")
@@ -141,11 +165,13 @@ def main() -> None:
     "sim2sim": {
       "twist": twist,
       "height": args.height,
-      "start": "sit" if start else "stand",
+      "start": where,
       **summary,
     },
     "golden_steps": len(result.golden),
   }
+  if default_joint_pos:
+    report["default_joint_pos_override"] = default_joint_pos
   (out_dir / "export_report.json").write_text(json.dumps(report, indent=2) + "\n")
   print(f"Wrote {out_dir}")
 

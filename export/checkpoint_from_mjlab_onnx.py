@@ -5,7 +5,8 @@ the task's runner, copies the deployed weights from the ONNX into its actor and
 saves a checkpoint that ``export_policy.py`` takes like any other. Two actor
 kinds are supported:
 
-* ``MLPModel``: observation normalizer and MLP.
+* ``MLPModel``: observation normalizer and MLP, or the MLP alone when the task
+  trains without observation normalization (the V3 flat stepping task).
 * CTS actors: the deployable student (normalizer, history encoder, MLP). The
   teacher and critic stay randomly initialized; export never runs them.
 
@@ -66,7 +67,17 @@ def load_student(actor: torch.nn.Module, onnx_path: pathlib.Path) -> None:
       target.copy_(torch.from_numpy(value))
       del rest[name]
     norm = getattr(actor, actor_norm)
-    assert isinstance(norm, EmpiricalNormalization)
+    if not isinstance(norm, EmpiricalNormalization):
+      # obs_normalization=False: the ONNX must hold nothing but the MLP.
+      if rest:
+        raise ValueError(
+          f"the actor has no normalizer, but the ONNX has more weights: {list(rest)}"
+        )
+      return
+    if f"{onnx_norm}._mean" not in rest:
+      raise ValueError(
+        "the actor normalizes observations, but the ONNX has no normalizer"
+      )
     mean = rest.pop(f"{onnx_norm}._mean")
     if len(rest) != 1:
       raise ValueError(f"expected one folded normalizer constant, got {list(rest)}")

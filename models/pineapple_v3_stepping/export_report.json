@@ -1,0 +1,31 @@
+{
+  "exported": "2026-12-30T10:48:05",
+  "task": "Mjlab-Velocity-Flat-Pineapple-V3-1-Stepping",
+  "checkpoint": "/home/csl/test/pineapple_rl_mjlab/logs/rsl_rl/pineapple_v3_1_velocity_stepping/2026-07-22_08-07-28/model_from_onnx.pt",
+  "pineapple_rl_mjlab_rev": "c2a653a3",
+  "pineapple_exploy_rev": "a25d04e-dirty",
+  "exploy_evaluate": {
+    "passed": true,
+    "episodes": 2,
+    "max_episode_steps": 500
+  },
+  "sim2sim": {
+    "twist": [
+      0.5,
+      0.0,
+      0.0
+    ],
+    "height": 0.4,
+    "start": "stand",
+    "mean_vx": 0.3699804487076642,
+    "mean_vy": 0.005871672639958565,
+    "mean_yaw_rate": 0.006209939570417469,
+    "min_up_z": 0.9990731335483622,
+    "fell": false
+  },
+  "golden_steps": 501,
+  "default_joint_pos_override": {
+    "hip_l_joint": -0.1,
+    "hip_r_joint": 0.1
+  }
+}

@@ -46,6 +46,11 @@ supports:
 * Simulation-only randomization (``SIM_ONLY_EVENTS``) is removed before the
   environment is built; exploy would otherwise bake its per-env values (default
   joint positions, PD gains, effort limits) into the graph or its metadata.
+* Default joint position overrides (``default_joint_pos``). The graph bakes in
+  the robot's default pose as the offset of relative joint observations and
+  position actions. A policy trained before the task's default pose changed
+  (the V3 stepping policy: hips at +-0.1, now +-0.2) needs the pose it was
+  trained with.
 
 See ``export_policy.py`` for the command line.
 """
@@ -558,6 +563,30 @@ SIM_ONLY_EVENTS = (
 )
 
 
+def override_default_joint_pos(env_cfg, values: dict[str, float]) -> None:
+  """Set the robot's default (initial) position of the named joints.
+
+  The init state is replaced, not edited in place: robot configs share a
+  module-level ``InitialStateCfg``.
+  """
+  if not values:
+    return
+  robot = env_cfg.scene.entities["robot"]
+  joint_pos = robot.init_state.joint_pos
+  if joint_pos is None:
+    raise ValueError(
+      "the robot's default pose comes from its keyframe; cannot override"
+    )
+  missing = sorted(set(values) - set(joint_pos))
+  if missing:
+    raise ValueError(
+      f"no default position for {missing}; the robot has {sorted(joint_pos)}"
+    )
+  robot.init_state = dataclasses.replace(
+    robot.init_state, joint_pos={**joint_pos, **values}
+  )
+
+
 def export(
   task: str,
   checkpoint: pathlib.Path | None,
@@ -567,6 +596,7 @@ def export(
   max_episode_steps: int,
   atol: float = 1.0e-4,
   rtol: float = 1.0e-4,
+  default_joint_pos: dict[str, float] | None = None,
 ) -> bool:
   device = "cpu"
   biased = property(_joint_pos_biased)
@@ -575,6 +605,7 @@ def export(
   env_cfg = load_env_cfg(task, play=True)
   train_commands = dict(load_env_cfg(task, play=False).commands)
   env_cfg.scene.num_envs = 1
+  override_default_joint_pos(env_cfg, default_joint_pos or {})
   for name in SIM_ONLY_EVENTS:
     env_cfg.events.pop(name, None)
   base_env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode=None)
